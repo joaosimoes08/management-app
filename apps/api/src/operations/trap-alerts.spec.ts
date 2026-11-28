@@ -6,7 +6,7 @@ import { decodeTrap } from '@simoes/snmp-core';
 import { OperationsService } from './operations.service';
 import { memoryAlertDb } from './memory-alerts.test-helper';
 import { Logger } from '@nestjs/common';
-import { clearedTrapAlertKeys, collectTrapAlerts, recoveredAfter, storedTrapUptime, TrapAlertSource, trapAlertCandidates, trapUptimeTicks } from './trap-alerts';
+import { clearedTrapAlertKeys, collectTrapAlerts, recoveredAfter, regroupQuietKeys, storedTrapUptime, TrapAlertSource, trapAlertCandidates, trapUptimeTicks } from './trap-alerts';
 
 // Synthetic fixtures (not captured from hardware), shared with the snmp-core catalog tests.
 const fixtures = (JSON.parse(readFileSync(join(dirname(require.resolve('@simoes/snmp-core/package.json')), 'src', 'fixtures', 'cisco-c9300-traps.synthetic.json'), 'utf8')) as { fixtures: Array<{ name: string; trapOid: string; varbinds: unknown[] }> }).fixtures;
@@ -490,4 +490,55 @@ test('H3: a recovery clears the group key and the legacy per-trap key', () => {
   const inserted = trap('fru inserted', 5);
   assert.equal(trapAlertCandidates([removed], [inserted]).length, 0);
   assert.deepEqual(clearedTrapAlertKeys([removed], [inserted]).sort(), [`snmp:trap:${removed.id}`, 'snmp:trap:device:dev-1:fruPresence:1015'].sort());
+});
+
+// ---- One-time regroup after the grouped-trap deploy: no Teams/e-mail burst ----
+
+test('the first regroup pass is silent: group alerts that replace already-posted per-trap alerts do not post, new traps after it do', async () => {
+  const removed = trap('fru removed', 40);
+  const store = memoryAlertDb([
+    // a pre-grouping per-trap alert, already posted to Teams/e-mail when it opened
+    { id: 'legacy', dedupKey: `snmp:trap:${removed.id}`, source: 'SNMP_TRAP', severity: removed.severity, title: 'FRU', siteId: 'site-1', entityType: 'SnmpTrapEvent', entityId: removed.id },
+  ]);
+  let traps = [removed];
+  const db = {
+    snmpTrapEvent: { findMany: async (args: any) => args.where?.id?.in ? traps.filter((item) => args.where.id.in.includes(item.id)) : args.where?.receivedAt && !args.where?.status && !args.where?.trapOid ? traps : [] },
+    operationalAlert: store.prisma.operationalAlert,
+  };
+  (store.prisma as any).device = { findMany: async () => [] };
+  const opened: any[] = [];
+  const service = new OperationsService(store.prisma as never, {} as never, {} as never, store.audit as never, { alertOpened: (alert: any) => opened.push(alert) } as never);
+  (service as any).publish = async () => undefined;
+  const pass = async () => {
+    const result = await collectTrapAlerts(db as never, new Date(Date.now() - 24 * 3600_000));
+    await service.reconcileSource('SNMP_TRAP', result.candidates, undefined, result.resolveMissing, result.resolveKeys, [], result.quietKeys);
+    return result;
+  };
+
+  const first = await pass();
+  const groupKey = first.candidates[0].dedupKey;
+  assert.deepEqual(first.quietKeys, [groupKey]);
+  assert.equal(store.byKey(groupKey).status, 'OPEN', 'the group alert still opens in the app');
+  assert.equal(store.byKey(`snmp:trap:${removed.id}`).status, 'RESOLVED', 'the legacy per-trap alert retires');
+  assert.equal(opened.length, 0, 'neither the regroup nor its resolves post to Teams or e-mail');
+
+  // a second pass changes nothing and stays silent
+  await pass();
+  assert.equal(opened.length, 0);
+
+  // a genuinely new problem after the regroup (another FRU, so another group, with no per-trap alert) posts as usual
+  const other = trap('fru removed', 5, { varbinds: (fixture('fru removed').varbinds as Array<{ oid: string }>).map((item) => ({ ...item, oid: item.oid.replace(/\.1015$/, '.2000') })) });
+  traps = [removed, other];
+  const later = await pass();
+  assert.deepEqual(later.quietKeys, []);
+  assert.equal(opened.length, 1);
+  assert.notEqual(opened[0].dedupKey, groupKey);
+});
+
+test('regroupQuietKeys: an already-open group, a trap without a per-trap alert, or a more severe group is never quiet', () => {
+  const candidate = (dedupKey: string, severity: string) => ({ dedupKey, severity }) as never;
+  const latest = new Map([['g-open', 'snmp:trap:t1'], ['g-new', 'snmp:trap:t2'], ['g-worse', 'snmp:trap:t3'], ['g-same', 'snmp:trap:t4']]);
+  const legacy = [{ dedupKey: 'snmp:trap:t1', severity: 'HIGH' }, { dedupKey: 'snmp:trap:t3', severity: 'WARNING' }, { dedupKey: 'snmp:trap:t4', severity: 'HIGH' }];
+  const quiet = regroupQuietKeys([candidate('g-open', 'HIGH'), candidate('g-new', 'HIGH'), candidate('g-worse', 'CRITICAL'), candidate('g-same', 'WARNING')], latest, new Set(['g-open']), legacy);
+  assert.deepEqual(quiet, ['g-same']);
 });

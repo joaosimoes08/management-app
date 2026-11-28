@@ -37,6 +37,7 @@ const keyed: Array<[key: string, portuguese: string, params?: Record<string, str
   ['operations.alerts.failed.one', '1 falhou: B (X)', { count: 1, failures: 'B (X)' }],
   ['operations.alerts.failed.other', '37 falharam: B (X)', { count: 37, failures: 'B (X)' }],
   ['operations.alerts.actionError', 'Não foi possível aplicar a ação.'],
+  ['operations.alerts.stateChanged', 'Este alerta mudou de estado; a lista foi atualizada.'],
   ['operations.alerts.closeMessage', 'Fechar mensagem'],
   ['operations.alerts.snoozePlaceholder', 'Adiar…'],
   ['operations.alerts.bulk.region', 'Ações sobre os alertas selecionados'],

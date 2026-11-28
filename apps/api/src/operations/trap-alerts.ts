@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { decodeTrap, RECOVERY_CAPABLE_TRAP_OIDS, SYS_UPTIME_OID, trapAlertTitle } from '@simoes/snmp-core';
+import { ALERT_SEVERITY_RANK } from './alert-policy';
 import { AlertSeverityDto, UpsertOperationalAlert } from './dto';
 import { SNMP_NETWORK_TYPES } from '../snmp/snmp-fleet.service';
 
@@ -222,7 +223,24 @@ export function planTrapAlerts(problems: TrapAlertSource[], recoveries: TrapReco
     });
   }
   const active = new Set(candidates.map((candidate) => candidate.dedupKey));
-  return { candidates, resolveKeys: [...resolve].filter((key) => !active.has(key)) };
+  // group alert key → per-trap key of the group's latest trap (see regroupQuietKeys)
+  const latestTrapKeys = new Map([...groups].filter(([key]) => active.has(key)).map(([key, group]) => [key, trapAlertDedupKey(group.latest)] as const));
+  return { candidates, resolveKeys: [...resolve].filter((key) => !active.has(key)), latestTrapKeys };
+}
+
+/**
+ * The one-time regroup after the grouped-trap deploy must not post to Teams or e-mail: a group alert is quiet when it
+ * is not open yet and its latest trap already had its own (pre-grouping) per-trap alert, in any status, at the same
+ * or a higher severity. That alert was posted when it opened, so the group adds nothing new. A genuinely new trap has
+ * no per-trap alert (per-trap keys are no longer created for groupable traps), so later groups and escalations post.
+ */
+export function regroupQuietKeys(candidates: UpsertOperationalAlert[], latestTrapKeys: Map<string, string>, openKeys: Set<string>, legacy: Array<{ dedupKey: string; severity: string }>) {
+  const legacyRank = new Map(legacy.map((row) => [row.dedupKey, ALERT_SEVERITY_RANK[row.severity] ?? 99] as const));
+  return candidates.flatMap((candidate) => {
+    if (openKeys.has(candidate.dedupKey)) return [];
+    const previous = legacyRank.get(latestTrapKeys.get(candidate.dedupKey) ?? '');
+    return previous !== undefined && (ALERT_SEVERITY_RANK[candidate.severity] ?? 99) >= previous ? [candidate.dedupKey] : [];
+  });
 }
 
 /** Alert candidates only (see planTrapAlerts). */
@@ -333,10 +351,18 @@ export async function collectTrapAlerts(prisma: TrapAlertDb, cutoff: Date) {
   const openKeys = new Set(open.map((alert) => alert.dedupKey));
   const openCounts = new Map(open.map((alert) => [alert.dedupKey, alert.occurrenceCount ?? 0]));
   const plan = planTrapAlerts(all, recoveries, boots, { isUplink: await loadUplinkCheck(prisma, all), openCounts });
+  const pending = new Set(plan.candidates.flatMap((candidate) => { const key = plan.latestTrapKeys.get(candidate.dedupKey); return key && !openKeys.has(candidate.dedupKey) ? [key] : []; }));
+  const legacy: Array<{ dedupKey: string; severity: string }> = [];
+  const keys = [...pending];
+  for (let i = 0; i < keys.length; i += PAGE) {
+    const rows: Array<{ dedupKey: string; severity: string }> = await prisma.operationalAlert.findMany({ where: { source: 'SNMP_TRAP', dedupKey: { in: keys.slice(i, i + PAGE) } }, select: { dedupKey: true, severity: true } });
+    legacy.push(...rows.filter((row) => pending.has(row.dedupKey)));
+  }
   return {
     candidates: plan.candidates,
     resolveKeys: plan.resolveKeys.filter((key) => openKeys.has(key)),
     resolveMissing: false,
+    quietKeys: regroupQuietKeys(plan.candidates, plan.latestTrapKeys, openKeys, legacy),
   };
 }
 

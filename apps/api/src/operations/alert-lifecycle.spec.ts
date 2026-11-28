@@ -43,11 +43,13 @@ test('H1: a non-admin with access sees Subnet, Rack and NetAppIntegration capaci
   assert.equal(await (noSite as any).canSeeAlert(viewer, { siteId: 'site-1', entityType: 'NetAppIntegration', entityId: 'site-1' }), false, 'NetApp follows the site');
 });
 
-test('H1: an unknown entity type falls back to the site check instead of hiding the alert', async () => {
+test('H1: an unknown entity type fails closed: a site reader does not see it, ADMIN does', async () => {
   const service = new OperationsService({} as never, { assertSite: async () => undefined } as never, {} as never, {} as never);
-  assert.equal(await (service as any).canSeeAlert({ id: 'viewer', roles: ['READ_ONLY'] }, { siteId: 'site-1', entityType: 'SomethingNew', entityId: 'x' }), true);
-  const denied = new OperationsService({} as never, { assertSite: async () => { throw new Error('no'); } } as never, {} as never, {} as never);
-  assert.equal(await (denied as any).canSeeAlert({ id: 'viewer', roles: ['READ_ONLY'] }, { siteId: 'site-1', entityType: 'SomethingNew', entityId: 'x' }), false);
+  const alert = { siteId: 'site-1', entityType: 'SomethingNew', entityId: 'x' };
+  assert.equal(await (service as any).canSeeAlert({ id: 'viewer', roles: ['READ_ONLY'] }, alert), false, 'site access alone is not enough');
+  assert.equal(await (service as any).canSeeAlert({ id: 'op', roles: ['NETWORK_OPERATOR'] }, alert), false);
+  assert.equal(await (service as any).canSeeAlert({ id: 'admin', roles: ['ADMIN'] }, alert), true);
+  assert.deepEqual(await (service as any).filterVisibleAlerts({ id: 'viewer', roles: ['READ_ONLY'] }, [alert, { siteId: 'site-1', entityType: null, entityId: null }]), [{ siteId: 'site-1', entityType: null, entityId: null }]);
 });
 
 // ── H2 + L4: manual resolve sticks; auto-resolve is distinguishable and audited ─────────────────────────────────────
@@ -166,6 +168,32 @@ test('L2: escalation to CRITICAL wakes an acknowledged alert; escalation below C
   assert.equal(byKey('k-crit').acknowledgedById, null);
   assert.equal(byKey('k-high').status, 'SNOOZED');
   assert.deepEqual(opened.map((alert) => alert.dedupKey), ['k-crit']);
+});
+
+test('L2: upsert() applies the same wake rule as the reconciler: CRITICAL wakes ack/snooze, a lower escalation does not', async () => {
+  const { service, byKey, opened, events } = setup([
+    { ...candidate({ dedupKey: 'k-crit', severity: AlertSeverityDto.HIGH }), status: 'ACKNOWLEDGED', acknowledgedAt: new Date(), acknowledgedById: 'u' },
+    { ...candidate({ dedupKey: 'k-snoozed', severity: AlertSeverityDto.HIGH }), status: 'SNOOZED', snoozedUntil: new Date(Date.now() + 3_600_000), snoozeReason: 'later' },
+    { ...candidate({ dedupKey: 'k-high', severity: AlertSeverityDto.WARNING }), status: 'ACKNOWLEDGED', acknowledgedById: 'u' },
+  ]);
+  await service.upsert(candidate({ dedupKey: 'k-crit', severity: AlertSeverityDto.CRITICAL }));
+  await service.upsert(candidate({ dedupKey: 'k-snoozed', severity: AlertSeverityDto.CRITICAL }));
+  await service.upsert(candidate({ dedupKey: 'k-high', severity: AlertSeverityDto.HIGH }));
+  assert.equal(byKey('k-crit').status, 'OPEN');
+  assert.equal(byKey('k-crit').acknowledgedById, null);
+  assert.equal(byKey('k-snoozed').status, 'OPEN');
+  assert.equal(byKey('k-snoozed').snoozedUntil, null);
+  assert.equal(byKey('k-high').status, 'ACKNOWLEDGED');
+  assert.deepEqual(opened.map((alert) => alert.dedupKey), ['k-crit', 'k-snoozed']);
+  assert.equal(events.find((event) => event.alertId === byKey('k-crit').id)?.change, 'updated');
+});
+
+test('quietKeys: an alert opened through reconcileSource with a quiet key is published in the app but not posted', async () => {
+  const { service, byKey, opened, events } = setup();
+  await service.reconcileSource('SNMP_POLL', [candidate({ dedupKey: 'quiet' }), candidate({ dedupKey: 'loud' })], undefined, true, [], [], ['quiet']);
+  assert.equal(byKey('quiet').status, 'OPEN');
+  assert.deepEqual(opened.map((alert) => alert.dedupKey), ['loud']);
+  assert.equal(events.filter((event) => event.change === 'opened').length, 2);
 });
 
 // ── L3: reopen is a new episode ───────────────────────────────────────────────────────────────────────────────────

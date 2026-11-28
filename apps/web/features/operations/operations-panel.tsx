@@ -4,12 +4,13 @@ import { AlertTriangle, Check, RefreshCw } from 'lucide-react';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/lib/auth';
 import { useSiteContext } from '@/lib/site-context';
-import { acknowledgeOperationalAlert, getInventoryQuality, operationsKeys, getInventoryQualityItems, listOperationalAlerts, readAllOperationalAlerts, resolveOperationalAlert, snoozeOperationalAlert, type InventoryFinding, type InventoryQuality, type OperationalAlert } from './api';
+import { acknowledgeOperationalAlert, isAlertStateChanged, getInventoryQuality, operationsKeys, getInventoryQualityItems, listOperationalAlerts, readAllOperationalAlerts, resolveOperationalAlert, snoozeOperationalAlert, type InventoryFinding, type InventoryQuality, type OperationalAlert } from './api';
 import { useOperationalEvents } from './use-operational-events';
 import { alertNextStep, alertTargetHref } from './alert-meta';
 import { OPERATOR_ROLES, ReadOnlyAlertNote, SnoozeSelect } from './alert-actions';
 import { SeverityLegend, SeverityTag } from './alert-severity';
 import { useUiText } from '@/components/ui/use-ui-text';
+import { useOptionalToast } from '@/components/ui/toast';
 import { localizeServerText } from '@/lib/i18n/server-text';
 
 export { SeverityTag };
@@ -67,16 +68,24 @@ export function OperationsPanel({ showAlerts = true, showQuality = true, compact
     }));
   };
   useOperationalEvents({ fallback: () => load(), onEvent: (event) => { if (event.event !== 'heartbeat') void load(true); } });
-  const act = async (fn: () => Promise<unknown>) => { await fn(); await load(true); };
+  const toast = useOptionalToast();
+  // A stale row (another user or the reconciler changed the alert): warn and reload instead of failing silently.
+  const act = async (alert: OperationalAlert, fn: () => Promise<unknown>) => {
+    try { await fn(); } catch (error) {
+      if (!isAlertStateChanged(error)) throw error;
+      toast?.warning(localizeServerText(tx, alert.title), tx('operations.alerts.stateChanged'));
+    }
+    await load(true);
+  };
   const resolve = async (alert: OperationalAlert) => {
     if (!await confirm({ title: tx('operations.alerts.resolveTitle'), message: tx('groupB.alerts.resolveOne', undefined, { title: alert.title }), confirmLabel: tx('operations.alerts.resolve') })) return;
-    await act(() => resolveOperationalAlert(alert.id));
+    await act(alert, () => resolveOperationalAlert(alert.id));
   };
   // Global alerts (no Site) can only be changed by ADMIN, as the API enforces.
   const canEditAlert = (alert: OperationalAlert) => canEdit && (alert.siteId != null || hasRole('ADMIN'));
   const alertRows = alerts.map((alert) => {
     const href = alertTargetHref(alert);
-    return <div className={`alert-row ${alert.severity.toLowerCase()}`} key={alert.id}><AlertTriangle size={15} aria-hidden="true" /><span><strong>{compact && <SeverityTag severity={alert.severity} />}{href ? <a href={href}>{localizeServerText(tx, alert.title)}</a> : localizeServerText(tx, alert.title)}</strong>{alert.detail && <small>{localizeServerText(tx, alert.detail)}</small>}<small className="alert-next-step">{alertNextStep(alert, tx)}</small></span>{canEditAlert(alert) && <span className="button-row">{alert.status !== 'ACKNOWLEDGED' && <button className="secondary-button" onClick={() => void act(() => acknowledgeOperationalAlert(alert.id))} aria-label={tx('operations.alerts.acknowledgeNamed', undefined, { title: alert.title })}>{tx('operations.alerts.acknowledge')}</button>}<SnoozeSelect compact label={tx('operations.alerts.snoozeNamed', undefined, { title: alert.title })} onPick={(hours) => void act(() => snoozeOperationalAlert(alert.id, hours))} /><button className="secondary-button" onClick={() => void resolve(alert)} aria-label={tx('operations.alerts.resolveNamed', undefined, { title: alert.title })}><Check size={13} /> {tx('operations.alerts.resolve')}</button></span>}</div>;
+    return <div className={`alert-row ${alert.severity.toLowerCase()}`} key={alert.id}><AlertTriangle size={15} aria-hidden="true" /><span><strong>{compact && <SeverityTag severity={alert.severity} />}{href ? <a href={href}>{localizeServerText(tx, alert.title)}</a> : localizeServerText(tx, alert.title)}</strong>{alert.detail && <small>{localizeServerText(tx, alert.detail)}</small>}<small className="alert-next-step">{alertNextStep(alert, tx)}</small></span>{canEditAlert(alert) && <span className="button-row">{alert.status !== 'ACKNOWLEDGED' && <button className="secondary-button" onClick={() => void act(alert, () => acknowledgeOperationalAlert(alert.id))} aria-label={tx('operations.alerts.acknowledgeNamed', undefined, { title: alert.title })}>{tx('operations.alerts.acknowledge')}</button>}<SnoozeSelect compact label={tx('operations.alerts.snoozeNamed', undefined, { title: alert.title })} onPick={(hours) => void act(alert, () => snoozeOperationalAlert(alert.id, hours))} /><button className="secondary-button" onClick={() => void resolve(alert)} aria-label={tx('operations.alerts.resolveNamed', undefined, { title: alert.title })}><Check size={13} /> {tx('operations.alerts.resolve')}</button></span>}</div>;
   });
   const alertError = <div className="no-data panel-load-error" role="alert">{alerts.length ? tx('operations.panel.refreshError') : tx('operations.panel.loadError')}</div>;
   const alertEmpty = !loaded ? <div className="no-data" role="status">{tx('operations.panel.loading')}</div> : loadError ? null : <div className="no-data">{tx('operations.alerts.empty')}</div>;

@@ -87,7 +87,7 @@ export class OperationsReconcilerService implements OnModuleInit, OnModuleDestro
       ...unreachable.slice(0, 100),
       ...stoppedPolling.slice(0, 100),
     ], undefined, true, [], [...unreachableKeys, ...stoppedPolling.slice(100).map((alert) => alert.dedupKey)]);
-    await this.operations.reconcileSource('SNMP_TRAP', trapAlerts.candidates, undefined, trapAlerts.resolveMissing, trapAlerts.resolveKeys);
+    await this.operations.reconcileSource('SNMP_TRAP', trapAlerts.candidates, undefined, trapAlerts.resolveMissing, trapAlerts.resolveKeys, [], trapAlerts.quietKeys);
     await this.operations.reconcileSource(TRAP_SOURCE_ALERT_SOURCE, trapSourceAlerts.candidates, undefined, trapSourceAlerts.resolveMissing, trapSourceAlerts.resolveKeys, trapSourceAlerts.stillActiveKeys);
     await this.operations.reconcileSource('SNMP_DRIFT', drifts.slice(0, 100).map((drift) => ({ dedupKey: `snmp:drift:${drift.id}`, source: 'SNMP_DRIFT', severity: AlertSeverityDto.HIGH, siteId: drift.device.siteId, entityType: 'SnmpDrift', entityId: drift.id, title: 'Divergência SNMP pendente', detail: `${drift.device.name}: ${drift.field}`, actionHref: '/snmp' })), undefined, true, [], driftKeys);
     if (Date.now() - this.interfaceAlertsAt >= INTERFACE_ALERT_INTERVAL_MS) {

@@ -25,6 +25,7 @@ export const messages = {
   "operations.alerts.failed.one": "{count} falhou: {failures}",
   "operations.alerts.failed.other": "{count} falharam: {failures}",
   "operations.alerts.actionError": "Não foi possível aplicar a ação.",
+  "operations.alerts.stateChanged": "Este alerta mudou de estado; a lista foi atualizada.",
   "operations.alerts.closeMessage": "Fechar mensagem",
   "operations.alerts.snoozePlaceholder": "Adiar…",
   "operations.alerts.bulk.region": "Ações sobre os alertas selecionados",

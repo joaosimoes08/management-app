@@ -187,12 +187,14 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
       else if (alert.entityType === 'Rack') await this.access.assertRack(user, 'READ', alert.entityId);
       else if (alert.entityType === 'NetAppIntegration') { /* site-scoped (entityId is the site): canSeeSite above decides */ }
       else {
-        // H1: an entity type this check does not know falls back to the site check above instead of hiding the alert
-        // from every non-admin. Logged once per type so the next new producer gets a proper branch.
+        // An entity type this check does not know fails closed: ADMIN only, like TRAP_SOURCE_AMBIGUOUS_ENTITY. A site
+        // grant alone must not reveal an entity whose own access rule is unknown. Logged once per type so the next
+        // new producer gets a proper branch.
         if (!loggedUnknownEntityTypes.has(alert.entityType)) {
           loggedUnknownEntityTypes.add(alert.entityType);
-          entityLogger.warn(`Alert entityType "${alert.entityType}" has no specific access check; using the site-level check`);
+          entityLogger.warn(`Alert entityType "${alert.entityType}" has no specific access check; shown to ADMIN only`);
         }
+        return user.roles.includes('ADMIN');
       }
       return true;
     } catch { return false; }
@@ -348,7 +350,8 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
    * Reopen (L3): a new episode, so firstOccurredAt and the count restart, read state is cleared and the reopen is audited.
    * A repeat of an open alert bumps the count without clearing read state (only escalation does, H4).
    */
-  async upsert(input: UpsertOperationalAlert, known?: ExistingAlert | null): Promise<ExistingAlert> {
+  async upsert(input: UpsertOperationalAlert, known?: ExistingAlert | null, options: { quiet?: boolean } = {}): Promise<ExistingAlert> {
+    const notify = (alert: ExistingAlert, at: Date) => { if (!options.quiet) void this.deliveries?.alertOpened(alert, at); };
     const now = new Date();
     const { occurredAt, ...fields } = input;
     const existing = known !== undefined ? known : await this.prisma.operationalAlert.findUnique({ where: { dedupKey: input.dedupKey } });
@@ -358,11 +361,11 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
         created = await this.prisma.operationalAlert.create({ data: { ...fields, status: 'OPEN', firstOccurredAt: now, lastOccurredAt: occurredAt ?? now } });
       } catch (error) {
         // Another instance created the same dedup key first: treat it as a repeat of that alert.
-        if ((error as { code?: string })?.code === 'P2002' && known !== undefined) return this.upsert(input);
+        if ((error as { code?: string })?.code === 'P2002' && known !== undefined) return this.upsert(input, undefined, options);
         throw error;
       }
       await this.publishAlertEvents([{ row: created, change: 'opened' }], now);
-      void this.deliveries?.alertOpened(created, now);
+      notify(created, now);
       return created;
     }
     if (existing.status === 'RESOLVED') {
@@ -376,17 +379,21 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
         previousResolvedAt: existing.resolvedAt, previousResolutionKind: existing.resolutionKind ?? null, previousFirstOccurredAt: existing.firstOccurredAt, previousOccurrenceCount: existing.occurrenceCount,
       } });
       await this.publishAlertEvents([{ row: reopened, change: 'reopened', previousSeverity: existing.severity }], now);
-      void this.deliveries?.alertOpened(reopened, now);
+      notify(reopened, now);
       return reopened;
     }
+    // Same rule as refreshOpen (L2): escalation to CRITICAL wakes an acknowledged or snoozed alert.
+    const escalated = rank(input.severity) < rank(existing.severity);
+    const wakes = escalated && input.severity === 'CRITICAL' && existing.status !== 'OPEN';
     const updated = await this.prisma.operationalAlert.update({ where: { id: existing.id }, data: {
       ...fields, occurrenceCount: input.occurrenceCount ?? { increment: 1 }, lastOccurredAt: occurredAt ?? now,
+      ...(wakes ? { status: 'OPEN' as const, acknowledgedAt: null, acknowledgedById: null, snoozedUntil: null, snoozeReason: null } : {}),
     } });
-    const escalated = rank(updated.severity) < rank(existing.severity);
     if (escalated) await this.prisma.operationalAlertUserState.updateMany({ where: { alertId: existing.id }, data: { readAt: null } });
-    const visible = updated.severity !== existing.severity || updated.title !== existing.title;
+    const visible = wakes || updated.severity !== existing.severity || updated.title !== existing.title;
     await this.publishAlertEvents([{ row: updated, change: visible ? 'updated' : 'repeated', previousSeverity: existing.severity }], now);
-    if (escalated && existing.status === 'OPEN') void this.deliveries?.alertOpened(updated, now);
+    // An escalation is posted again at its new severity, unless someone is already handling it (ack/snooze) below CRITICAL.
+    if (escalated && (existing.status === 'OPEN' || wakes)) notify(updated, now);
     return updated;
   }
 
@@ -395,7 +402,7 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
    * published when nothing changed. lastOccurredAt moves only with a new occurrence or a severity/title change, never
    * on every pass. Escalation clears read state (H4); escalation to CRITICAL wakes an acknowledged or snoozed alert (L2).
    */
-  private async refreshOpen(existing: ExistingAlert, candidate: UpsertOperationalAlert, now: Date) {
+  private async refreshOpen(existing: ExistingAlert, candidate: UpsertOperationalAlert, now: Date, quiet = false) {
     const data: Record<string, unknown> = {};
     const changed = new Set<string>();
     for (const field of CANDIDATE_FIELDS) {
@@ -420,7 +427,7 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     if (wakes || [...changed].some((field) => VISIBLE_FIELDS.has(field))) await this.publishAlertEvents([{ row, change: 'updated', previousSeverity: existing.severity }], now);
     else if (countChanged && candidate.occurrenceCount! > existing.occurrenceCount) await this.publishAlertEvents([{ row, change: 'repeated' }], now);
     // An escalation is posted again at its new severity, unless someone is already handling it (ack/snooze) below CRITICAL.
-    if (escalated && (existing.status === 'OPEN' || wakes)) void this.deliveries?.alertOpened(row, (data.lastOccurredAt as Date | undefined) ?? now);
+    if (!quiet && escalated && (existing.status === 'OPEN' || wakes)) void this.deliveries?.alertOpened(row, (data.lastOccurredAt as Date | undefined) ?? now);
     return 'changed' as const;
   }
 
@@ -432,20 +439,24 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
    *   a capped candidate list turns resolveMissing off.
    * - stillActiveKeys: keys whose condition is active but were left out of `candidates` by a cap (M5); they are neither
    *   resolved nor updated, so a cap never stops the other alerts of the source from auto-resolving.
-   * Auto-resolve is recorded as resolutionKind AUTO and audited (L4).
+   * - quietKeys: keys whose open/reopen/escalation in this pass must not post to Teams or e-mail (the in-app event is
+   *   still published), e.g. a trap group alert that only replaces per-trap alerts already posted before the regroup.
+   * Auto-resolve is recorded as resolutionKind AUTO and audited (L4); it never posts to Teams or e-mail.
    */
-  async reconcileSource(source: string, candidates: UpsertOperationalAlert[], scopeSiteId?: string, resolveMissing = true, resolveKeys: string[] = [], stillActiveKeys: string[] = []) {
+  async reconcileSource(source: string, candidates: UpsertOperationalAlert[], scopeSiteId?: string, resolveMissing = true, resolveKeys: string[] = [], stillActiveKeys: string[] = [], quietKeys: string[] = []) {
     const now = new Date();
     const activeKeys = new Set(candidates.map((candidate) => candidate.dedupKey));
+    const quiet = new Set(quietKeys);
     let held = 0;
     for (const candidate of candidates) {
+      const silent = quiet.has(candidate.dedupKey);
       const existing = await this.prisma.operationalAlert.findUnique({ where: { dedupKey: candidate.dedupKey } });
-      if (!existing) await this.upsert(candidate, null);
+      if (!existing) await this.upsert(candidate, null, { quiet: silent });
       else if (existing.status === 'RESOLVED') {
         const recurred = existing.resolutionKind !== 'MANUAL' || existing.clearedAt != null
           || (candidate.occurredAt != null && existing.resolvedAt != null && candidate.occurredAt > existing.resolvedAt);
-        if (recurred) await this.upsert(candidate, existing); else held += 1;
-      } else await this.refreshOpen(existing, candidate, now);
+        if (recurred) await this.upsert(candidate, existing, { quiet: silent }); else held += 1;
+      } else await this.refreshOpen(existing, candidate, now, silent);
     }
     const keep = new Set([...activeKeys, ...stillActiveKeys]);
     const cleared = resolveKeys.filter((key) => !keep.has(key));
