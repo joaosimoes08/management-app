@@ -6,6 +6,7 @@ import { AuthenticatedUser } from '../auth/auth.service';
 import { InfrastructureAccessService } from '../infrastructure/infrastructure-access.service';
 import { UpsertNetAppIntegrationDto } from './dto';
 import { OntapClient } from './ontap-client';
+import { OntapEndpointBlockedError, resolveOntapHost } from './ontap-endpoint-guard';
 import { buildTrend, capacitySamples, CLUSTER_OBJECT_KEY, DailySample, historyRetentionDays, NETAPP_SAMPLE_KINDS } from './netapp-history';
 
 const DAY = 86_400_000;
@@ -30,6 +31,20 @@ export class NetAppService {
     return endpoint.origin;
   }
 
+  /** Seams for tests; production resolves through the system DNS and connects with the guarded ONTAP fetcher. */
+  protected resolveHost(hostname: string) { return resolveOntapHost(hostname); }
+  protected ontapClient(endpointUrl: string, username: string, password: string) { return new OntapClient(endpointUrl, username, password); }
+
+  /**
+   * Write-time check that the endpoint does not point at loopback, link-local/metadata or (unless NETAPP_ALLOWED_CIDRS
+   * allows it) private addresses. A name that does not resolve yet is accepted; every refresh re-checks at connect time.
+   */
+  private async assertEndpointAllowed(endpointUrl: string) {
+    try { await this.resolveHost(new URL(endpointUrl).hostname); } catch (error) {
+      if (error instanceof OntapEndpointBlockedError) throw new BadRequestException({ code: 'NETAPP_ENDPOINT_BLOCKED', message: 'O endereço ONTAP aponta para uma rede interna não autorizada (loopback, link-local ou privada fora de NETAPP_ALLOWED_CIDRS).' });
+    }
+  }
+
   private public(integration: any) {
     return { id: integration.id, siteId: integration.siteId, endpointUrl: integration.endpointUrl, username: integration.username, configured: true, snapshot: integration.snapshot, lastAttemptAt: integration.lastAttemptAt, lastSuccessAt: integration.lastSuccessAt, lastErrorCode: integration.lastErrorCode, updatedAt: integration.updatedAt };
   }
@@ -38,6 +53,7 @@ export class NetAppService {
     const endpointUrl = this.validateEndpoint(dto.endpointUrl);
     if (dto.username.includes(':')) throw new BadRequestException({ code: 'NETAPP_USERNAME_INVALID', message: 'O username ONTAP não pode conter dois pontos.' });
     await this.access.assertSite(user, 'UPDATE', siteId);
+    await this.assertEndpointAllowed(endpointUrl);
     const secret = encryptCredential({ password: dto.password }, this.keyring());
     const integration = await this.prisma.netAppIntegration.upsert({
       where: { siteId },
@@ -65,7 +81,7 @@ export class NetAppService {
     try { password = decryptCredential(integration as any, this.keyring()).password; }
     catch { throw new ConflictException({ code: 'NETAPP_CREDENTIAL_UNAVAILABLE', message: 'Não foi possível abrir a credencial armazenada.' }); }
     try {
-      const snapshot = await new OntapClient(integration.endpointUrl, integration.username, password).snapshot();
+      const snapshot = await this.ontapClient(integration.endpointUrl, integration.username, password).snapshot();
       // The current snapshot is still overwritten as before; each success also appends history rows and prunes past retention.
       const [updated] = await this.prisma.$transaction([
         this.prisma.netAppIntegration.update({ where: { id: integration.id }, data: { snapshot, lastAttemptAt: new Date(), lastSuccessAt: new Date(), lastErrorCode: null } }),
@@ -75,7 +91,7 @@ export class NetAppService {
       await this.audit.record({ userId: user.id, action: 'NETAPP_REFRESH_SUCCEEDED', entityType: 'NetAppIntegration', entityId: integration.id, metadata: { siteId, systems: snapshot.systems.length, nodes: snapshot.nodes.length, aggregates: snapshot.aggregates.length, volumes: snapshot.volumes.length } });
       return this.public(updated);
     } catch (error) {
-      const knownCode = error instanceof Error && /^ONTAP_(?:HTTP_\d+|TIMEOUT|REDIRECT_BLOCKED|PAGINATION_LIMIT|PAGINATION_ORIGIN_INVALID)$/.test(error.message) ? error.message : 'ONTAP_UNAVAILABLE';
+      const knownCode = error instanceof Error && /^ONTAP_(?:HTTP_\d+|TIMEOUT|REDIRECT_BLOCKED|PAGINATION_LIMIT|PAGINATION_ORIGIN_INVALID|ENDPOINT_BLOCKED|RESPONSE_TOO_LARGE)$/.test(error.message) ? error.message : 'ONTAP_UNAVAILABLE';
       const updated = await this.prisma.netAppIntegration.update({ where: { id: integration.id }, data: { lastAttemptAt: new Date(), lastErrorCode: knownCode } });
       await this.audit.record({ userId: user.id, action: 'NETAPP_REFRESH_FAILED', entityType: 'NetAppIntegration', entityId: integration.id, metadata: { siteId, errorCode: knownCode, retainedLastKnownSnapshot: Boolean(updated.snapshot) } });
       throw new ServiceUnavailableException({ code: knownCode, message: 'A consulta ao ONTAP falhou. Os últimos dados conhecidos foram mantidos.', lastSuccessAt: updated.lastSuccessAt });

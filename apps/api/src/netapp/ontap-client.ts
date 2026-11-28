@@ -1,3 +1,5 @@
+import { guardedOntapFetcher, OntapFetcher } from './ontap-endpoint-guard';
+
 export type OntapSnapshot = {
   systems: Array<{ name: string; uuid?: string; version?: string; serialNumber?: string }>;
   nodes: Array<{ name: string; uuid?: string; health?: string; eligibility?: string }>;
@@ -31,7 +33,7 @@ export function normalizeOntapSnapshot(input: { cluster: RecordData[]; nodes: Re
 }
 
 export class OntapClient {
-  constructor(private readonly baseUrl: string, private readonly username: string, private readonly password: string, private readonly timeoutMs = 8_000, private readonly fetcher: typeof fetch = fetch) {}
+  constructor(private readonly baseUrl: string, private readonly username: string, private readonly password: string, private readonly timeoutMs = 8_000, private readonly fetcher: OntapFetcher = guardedOntapFetcher()) {}
 
   private async getCollection(path: string) {
     const records: RecordData[] = [];

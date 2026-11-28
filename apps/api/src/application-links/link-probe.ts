@@ -31,7 +31,7 @@ const BLOCKED = buildBlockList([...BLOCKED_V4.map(([a, p]) => [a, p, 'ipv4'] as 
  * Operator allowlist for internal portals, e.g. `APPLICATION_LINK_CHECK_ALLOWED_CIDRS=10.20.0.0/16,192.168.5.10/32`.
  * Empty by default: every blocked range stays blocked.
  */
-function allowedList(raw = process.env.APPLICATION_LINK_CHECK_ALLOWED_CIDRS ?? '') {
+export function allowedList(raw = process.env.APPLICATION_LINK_CHECK_ALLOWED_CIDRS ?? '') {
   const list = new BlockList();
   for (const entry of raw.split(',').map((value) => value.trim()).filter(Boolean)) {
     const [address, prefixText] = entry.split('/');
@@ -62,7 +62,7 @@ function ipv6Hextets(address: string): number[] | null {
  * NAT64 well-known prefix (64:ff9b::/96, RFC 6052) and 6to4 (2002:AABB:CCDD::/16, RFC 3056). These are checked
  * against the IPv4 rules so e.g. 64:ff9b::7f00:1 or 2002:7f00:1:: cannot reach loopback.
  */
-function embeddedIpv4(address: string): string | null {
+export function embeddedIpv4(address: string): string | null {
   const h = ipv6Hextets(address);
   if (!h) return null;
   const v4 = (high: number, low: number) => `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;

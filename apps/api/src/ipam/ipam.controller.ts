@@ -65,7 +65,7 @@ export class IpamController {
   @Patch('vrfs/:id') @Roles('ADMIN', 'NETWORK_OPERATOR') updateVrf(@Param('id') id: string, @Body() dto: UpdateVrfDto, @Req() req: { user: AuthenticatedUser }) { return this.advanced.updateVrf(id, dto, req.user); }
   @Delete('vrfs/:id') @Roles('ADMIN', 'NETWORK_OPERATOR') deleteVrf(@Param('id') id: string, @Req() req: { user: AuthenticatedUser }) { return this.advanced.deleteVrf(id, req.user); }
   @Get('nat-rules') natRules(@Req() req: { user: AuthenticatedUser }, @Query('siteId') siteId?: string, @Query('vrfId') vrfId?: string, @Query('type') type?: string, @Query('search') search?: string) { return this.advanced.listNatRules(req.user, siteId, vrfId, type, search); }
-  @Get('nat-rules/:id') natRule(@Param('id') id: string, @Req() req: { user: AuthenticatedUser }) { return this.advanced.getNatRule(id, req.user); }
+  @Get('nat-rules/:id') @Roles('ADMIN', 'NETWORK_OPERATOR', 'AUDITOR', 'READ_ONLY') natRule(@Param('id') id: string, @Req() req: { user: AuthenticatedUser }) { return this.advanced.getNatRule(id, req.user); }
   @Post('nat-rules') @Roles('ADMIN', 'NETWORK_OPERATOR') createNatRule(@Body() dto: CreateNatRuleDto, @Req() req: { user: AuthenticatedUser }) { return this.advanced.createNatRule(dto, req.user); }
   @Patch('nat-rules/:id') @Roles('ADMIN', 'NETWORK_OPERATOR') updateNatRule(@Param('id') id: string, @Body() dto: UpdateNatRuleDto, @Req() req: { user: AuthenticatedUser }) { return this.advanced.updateNatRule(id, dto, req.user); }
   @Delete('nat-rules/:id') @Roles('ADMIN', 'NETWORK_OPERATOR') deleteNatRule(@Param('id') id: string, @Req() req: { user: AuthenticatedUser }) { return this.advanced.deleteNatRule(id, req.user); }

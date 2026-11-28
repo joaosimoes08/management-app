@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { encryptCredential } from '@simoes/snmp-core';
 import { NetAppService } from './netapp.service';
+import { OntapClient } from './ontap-client';
 
 test('refresh failure preserves cached last-known snapshot and records safe error state', async () => {
   const snapshot = { systems: [{ name: 'cluster-a' }] };
@@ -14,11 +15,8 @@ test('refresh failure preserves cached last-known snapshot and records safe erro
   service.access = { assertSite: async () => ({ id: 'site' }) };
   service.audit = { record: async (entry: any) => audits.push(entry) };
   service.keyring = () => keyring;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async () => { throw new TypeError('network unreachable'); }) as typeof fetch;
-  try {
-    await assert.rejects(() => service.refresh('site', { id: 'user', roles: ['ADMIN'] }), (error: any) => error.getStatus() === 503 && error.getResponse().code === 'ONTAP_UNAVAILABLE');
-  } finally { globalThis.fetch = originalFetch; }
+  service.ontapClient = (url: string, username: string, password: string) => new OntapClient(url, username, password, 500, async () => { throw new TypeError('network unreachable'); });
+  await assert.rejects(() => service.refresh('site', { id: 'user', roles: ['ADMIN'] }), (error: any) => error.getStatus() === 503 && error.getResponse().code === 'ONTAP_UNAVAILABLE');
   assert.equal(update.snapshot, undefined);
   assert.equal(update.lastErrorCode, 'ONTAP_UNAVAILABLE');
   assert.equal(record.snapshot, snapshot);

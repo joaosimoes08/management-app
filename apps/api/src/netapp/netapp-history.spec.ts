@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { encryptCredential } from '@simoes/snmp-core';
 import { buildTrend, capacitySamples, historyRetentionDays } from './netapp-history';
 import { NetAppService } from './netapp.service';
+import { OntapClient } from './ontap-client';
 
 const snapshot = {
   systems: [{ name: 'cluster-a' }], nodes: [],
@@ -63,9 +64,9 @@ test('a successful refresh keeps overwriting the current snapshot and also appen
   service.access = { assertSite: async () => ({ id: 'site' }) };
   service.audit = { record: async () => undefined };
   service.keyring = () => keyring;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (url: URL) => new Response(JSON.stringify(String(url).includes('/api/cluster?') ? { name: 'cluster-a' } : String(url).includes('aggregates') ? { records: [{ name: 'aggr1', uuid: 'a-1', state: 'online', space: { block_storage: { size: 1000, used: 400 } } }] } : { records: [] }), { status: 200 })) as typeof fetch;
-  try { await service.refresh('site', { id: 'user', roles: ['ADMIN'] }); } finally { globalThis.fetch = originalFetch; }
+  const fetcher = (async (url: URL) => new Response(JSON.stringify(String(url).includes('/api/cluster?') ? { name: 'cluster-a' } : String(url).includes('aggregates') ? { records: [{ name: 'aggr1', uuid: 'a-1', state: 'online', space: { block_storage: { size: 1000, used: 400 } } }] } : { records: [] }), { status: 200 })) as typeof fetch;
+  service.ontapClient = (url: string, username: string, password: string) => new OntapClient(url, username, password, 500, fetcher);
+  await service.refresh('site', { id: 'user', roles: ['ADMIN'] });
   assert.deepEqual(ops.map(([name]) => name), ['update', 'createMany', 'deleteMany']);
   assert.ok(ops[0][1].data.snapshot);
   assert.deepEqual(ops[1][1].data.map((row: any) => row.kind), ['CLUSTER', 'AGGREGATE']);
