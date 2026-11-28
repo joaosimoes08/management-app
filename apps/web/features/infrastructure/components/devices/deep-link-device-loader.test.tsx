@@ -45,4 +45,12 @@ describe('DeepLinkDeviceLoader', () => {
     await waitFor(() => expect(opened).toEqual(['second:dev-9']));
     expect(loadDevice).toHaveBeenCalledTimes(1);
   });
+
+  it('reports a placeholder id such as # as an error without loading it', async () => {
+    const loadDevice = vi.fn(async (id: string) => ({ id, name: 'x' }) as Device);
+    const onError = vi.fn();
+    render(<DeepLinkDeviceLoader deviceId="#" loadDevice={loadDevice} onOpen={vi.fn()} onError={onError} />);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(loadDevice).not.toHaveBeenCalled();
+  });
 });

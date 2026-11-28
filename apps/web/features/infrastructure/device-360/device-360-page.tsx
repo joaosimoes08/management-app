@@ -21,6 +21,7 @@ import type { Device } from '../types';
 import { AssetImage } from '../components/asset-image';
 import { device360Keys, getDeviceAttestation, getDeviceSnmpOverview, listDevice360Connections, listDeviceAuditEvents, listDeviceHosts, listDeviceLifecycleDates, listDeviceOpenChanges, q } from './api';
 import { portugueseText, type InfrastructureText } from '../infrastructure-text';
+import { isRealDeviceId } from '../device-id';
 
 /**
  * Step 29 — read-first Device 360 page.
@@ -100,7 +101,7 @@ export function Device360Page({ deviceId }: { deviceId: string }) {
   const [impactOpen, setImpactOpen] = useState(false);
   const [editingTags, setEditingTags] = useState(false);
   const queryClient = useQueryClient();
-  const deviceQuery = useQuery({ queryKey: device360Keys.device(deviceId), queryFn: () => getDevice(deviceId), enabled: Boolean(deviceId) });
+  const deviceQuery = useQuery({ queryKey: device360Keys.device(deviceId), queryFn: () => getDevice(deviceId), enabled: isRealDeviceId(deviceId) });
   const device = deviceQuery.data as (Device & FutureDeviceFields) | undefined;
   // SNMP Phase 2 step 10: health badge and panel for network equipment, same roles as the SNMP section.
   const showHealth = Boolean(device) && can('snmp') && isSnmpNetworkDevice(device?.type);
@@ -123,7 +124,7 @@ export function Device360Page({ deviceId }: { deviceId: string }) {
   const hosts = useQuery({ queryKey: device360Keys.hosts(deviceId, siteId), queryFn: () => listDeviceHosts(siteId, deviceId), enabled: ready && Boolean(siteId) && can('hosts') });
   const audit = useQuery({ queryKey: device360Keys.audit(deviceId), queryFn: () => listDeviceAuditEvents(deviceId), enabled: ready && can('audit') });
 
-  if (!deviceId || deviceQuery.error) return <PageShell section={ui('infrastructure.device360Page.physicalMap')}><div className="module-page device-360"><section className="ipam-card empty-context" role="alert"><Server size={28} /><strong>{ui('infrastructure.device360Page.deviceNotFound')}</strong><span>{ui('infrastructure.device360Page.couldNotOpenThisDevice')}</span><a className="secondary-button" href="/infraestrutura?tab=devices">{ui('infrastructure.device360Page.backToTheDeviceList')}</a></section></div></PageShell>;
+  if (!isRealDeviceId(deviceId) || deviceQuery.error) return <PageShell section={ui('infrastructure.device360Page.physicalMap')}><div className="module-page device-360"><section className="ipam-card empty-context" role="alert"><Server size={28} /><strong>{ui('infrastructure.device360Page.deviceNotFound')}</strong><span>{ui('infrastructure.device360Page.couldNotOpenThisDevice')}</span><a className="secondary-button" href="/infraestrutura?tab=devices">{ui('infrastructure.device360Page.backToTheDeviceList')}</a></section></div></PageShell>;
   if (!device) return <PageShell section={ui('infrastructure.device360Page.physicalMap')}><div className="module-page device-360"><EmptyLine>{ui('infrastructure.device360Page.loadingEquipment')}</EmptyLine></div></PageShell>;
 
   const rack = device.rack;
