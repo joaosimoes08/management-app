@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { getDevice } from '../../api';
+import { isRealDeviceId } from '../../device-id';
 import type { Device, RackFace } from '../../types';
 import { normalizedPortLayoutPorts, primaryPortFace } from '../../utils';
 import { DeviceImageFrame } from '../device-image-frame';
@@ -25,7 +26,7 @@ export function RackDeviceZoom({ deviceId, onBack, onInterfaces, onEditDevice, f
   const { data: device, isLoading: loading } = useQuery({
     queryKey: ['infrastructure', 'device', deviceId],
     queryFn: () => getDevice(deviceId),
-    enabled: Boolean(deviceId),
+    enabled: isRealDeviceId(deviceId),
   });
 
   useEffect(() => {

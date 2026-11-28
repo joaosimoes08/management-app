@@ -256,4 +256,11 @@ describe('Device360Page', () => {
     expect(snmpDriftStatusLabel('NEW_STATUS')).toBe('NEW_STATUS');
     expect(driftCounts([{ status: 'PENDING' }, {}, { status: 'ACCEPTED' }])).toEqual({ pending: 2, other: [['ACCEPTED', 1]] });
   });
+
+  it.each(['#', '', 'undefined', '%23', 'd1/retire'])('does not request GET /api/v1/devices/<id> for the placeholder id %j and shows the not-found state', async (placeholder) => {
+    routeApi();
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><Device360Page deviceId={placeholder} /></QueryClientProvider>);
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(vi.mocked(apiFetch).mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith('/api/v1/devices'))).toEqual([]);
+  });
 });
