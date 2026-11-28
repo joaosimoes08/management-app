@@ -4,6 +4,7 @@ import type { KeycloakProfile } from 'keycloak-js';
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, setApiTokenProvider, setApiUnauthorizedHandler } from '@/lib/api/client';
 import { fetchCurrentUser } from './api';
+import { clearSessionCaches } from './session-caches';
 import { getKeycloakInstance, initializeKeycloak } from './keycloak';
 import type { ApiUser, AuthContextValue, SetupStatus } from './types';
 import { getFormatLocale } from '@/lib/format/date';
@@ -86,7 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const keycloak = getKeycloakInstance();
         keycloakRef.current = keycloak;
         keycloak.onTokenExpired = () => { void refreshToken().catch(() => undefined); };
-        keycloak.onAuthLogout = () => { setAuthenticated(false); setUser(null); };
+        keycloak.onAuthLogout = () => { clearSessionCaches(); setAuthenticated(false); setUser(null); };
         setAuthError(null);
         setAuthenticated(isAuthenticated);
         if (isAuthenticated) {
@@ -134,10 +135,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await keycloak.login({ redirectUri: window.location.origin, scope: 'openid profile email' });
   }, []);
   const logout = useCallback(async () => {
+    clearSessionCaches();
     await initializeKeycloak();
     const keycloak = keycloakRef.current ?? getKeycloakInstance();
     await keycloak.logout({ redirectUri: window.location.origin });
   }, []);
+  // A different user (or no user) after a signed-in one: drop everything cached for the previous user.
+  const userId = user?.id ?? null;
+  const previousUserId = useRef<string | null>(null);
+  useEffect(() => {
+    if (previousUserId.current !== null && previousUserId.current !== userId) clearSessionCaches();
+    previousUserId.current = userId;
+  }, [userId]);
+
   const retry = useCallback(() => window.location.reload(), []);
   const hasRole = useCallback((role: string) => user?.roles.includes(role) ?? false, [user]);
 

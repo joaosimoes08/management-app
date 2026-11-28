@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '@/lib/api/errors';
 import { setApiTokenProvider } from '@/lib/api/client';
+import { clearSessionCaches } from '@/lib/auth/session-caches';
 import { AssetImage, clearAssetBlobCache, loadAssetBlob } from './asset-image';
 
 let token = 'token-1';
@@ -52,5 +53,39 @@ describe('AssetImage download cache (D4)', () => {
     render(<AssetImage asset={asset} alt="front" />);
     await waitFor(() => expect(screen.getByLabelText('front')).toHaveTextContent('Imagem indisponível'));
     expect(screen.queryByRole('img')).toBeNull();
+  });
+
+  it('downloads a replaced image again instead of reusing the old version', async () => {
+    const fetchMock = vi.fn(async () => okResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    const v1 = { id: 'asset-1', storageKey: 'k1', sizeBytes: 3, mimeType: 'image/png' } as never;
+    const v2 = { id: 'asset-1', storageKey: 'k2', sizeBytes: 5, mimeType: 'image/png' } as never;
+    await loadAssetBlob(v1);
+    await loadAssetBlob(v1);
+    await loadAssetBlob(v2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides the old picture at once when the asset changes, until the new one has loaded', async () => {
+    let releaseSecond!: () => void;
+    const second = new Promise<Response>((resolve) => { releaseSecond = () => resolve(okResponse()); });
+    const fetchMock = vi.fn().mockResolvedValueOnce(okResponse()).mockReturnValueOnce(second);
+    vi.stubGlobal('fetch', fetchMock);
+    const view = render(<AssetImage asset={asset} alt="front" />);
+    await screen.findByRole('img');
+    view.rerender(<AssetImage asset={{ id: 'asset-2', filename: 'new.png', mimeType: 'image/png' } as never} alt="front" />);
+    expect(screen.queryByRole('img')).toBeNull();
+    releaseSecond();
+    await screen.findByRole('img');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('is cleared with the session caches, so the next user downloads again', async () => {
+    const fetchMock = vi.fn(async () => okResponse());
+    vi.stubGlobal('fetch', fetchMock);
+    await loadAssetBlob(asset);
+    clearSessionCaches();
+    await loadAssetBlob(asset);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
