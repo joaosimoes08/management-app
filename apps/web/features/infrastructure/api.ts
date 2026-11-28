@@ -293,11 +293,18 @@ export async function countDevices(siteId: string, search: string, filters?: Par
   return response.total;
 }
 
+const ALL_DEVICES_PAGE_BATCH = 5;
+
 export async function listAllDevices(siteId: string, search: string): Promise<DeviceListResponse> {
   const first = await listDevices(siteId, search);
   if (first.totalPages <= 1) return first;
   const items = [...first.items];
-  for (let page = 2; page <= first.totalPages; page++) items.push(...(await listDevices(siteId, search, page)).items);
+  // Remaining pages in parallel batches (not one after another), capped so a large Site cannot burst the API throttle.
+  for (let start = 2; start <= first.totalPages; start += ALL_DEVICES_PAGE_BATCH) {
+    const pages = Array.from({ length: Math.min(ALL_DEVICES_PAGE_BATCH, first.totalPages - start + 1) }, (_, index) => start + index);
+    const batch = await Promise.all(pages.map((page) => listDevices(siteId, search, page)));
+    items.push(...batch.flatMap((response) => response.items));
+  }
   return { ...first, items, page: 1, pageSize: items.length };
 }
 

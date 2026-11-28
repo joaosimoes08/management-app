@@ -4,7 +4,7 @@ import { STORAGE_KEYS, getLocalItem, getSessionItem } from '@/lib/storage-keys';
 import { isRecord, isString, parseJson } from '@/lib/data-guards';
 import { portugueseText, type InfrastructureText } from './infrastructure-text';
 
-export const FIXED_RACK_IMAGE = '/assets/rack-empty-42u.png?v=2';
+export const FIXED_RACK_IMAGE = '/assets/rack-empty-42u.webp?v=3';
 export const RACK_UNITS = 42;
 /**
  * Geometry of FIXED_RACK_IMAGE in its own pixels, measured from the rail labels:

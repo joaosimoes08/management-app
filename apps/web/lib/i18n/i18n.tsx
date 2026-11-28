@@ -2964,10 +2964,23 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     };
     applyMetadata();
     const frame = window.requestAnimationFrame(applyMetadata);
-    // Re-apply when a <title> is added, removed or rewritten in <head> (see applyDocumentTitle).
-    const observer = new MutationObserver(applyMetadata);
-    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => { window.cancelAnimationFrame(frame); observer.disconnect(); };
+    // Re-apply when a <title> or description <meta> is added or removed, or a <title> is rewritten (see
+    // applyDocumentTitle). Only <head>'s direct children and the <title> elements themselves are watched,
+    // not every style/script node Next adds to <head>.
+    const titleObserver = new MutationObserver(applyMetadata);
+    const watchTitles = () => {
+      titleObserver.disconnect();
+      for (const element of document.head.querySelectorAll('title')) titleObserver.observe(element, { childList: true, subtree: true, characterData: true });
+    };
+    const headObserver = new MutationObserver((records) => {
+      const isMetadataNode = (node: Node) => node.nodeName === 'TITLE' || (node.nodeName === 'META' && (node as Element).getAttribute('name') === 'description');
+      if (!records.some((record) => [...record.addedNodes, ...record.removedNodes].some(isMetadataNode))) return;
+      watchTitles();
+      applyMetadata();
+    });
+    headObserver.observe(document.head, { childList: true });
+    watchTitles();
+    return () => { window.cancelAnimationFrame(frame); headObserver.disconnect(); titleObserver.disconnect(); };
   }, [locale, bundleVersion]);
   // Keep the shared date/number formatters on the active language before children render.
   setFormatLocale(locale);
@@ -3006,12 +3019,20 @@ function ownEntry(table: Record<string, string> | undefined, key: string): strin
   return table && Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+/** One Intl.PluralRules per language: building one is far costlier than the lookup, and t() with a count runs per row. */
+const pluralRulesCache = new Map<AppLocale, Intl.PluralRules>();
+function pluralRules(locale: AppLocale): Intl.PluralRules {
+  let rules = pluralRulesCache.get(locale);
+  if (!rules) { rules = new Intl.PluralRules(locale); pluralRulesCache.set(locale, rules); }
+  return rules;
+}
+
 /**
  * A keyed message's template. pt-PT and en-US fall back to Portuguese, as before. The added languages
  * fall back to English, never Portuguese, including while their file is still loading.
  */
 function messageTemplate(locale: AppLocale, key: string, count: number | undefined): string | undefined {
-  const pluralKey = (rulesLocale: AppLocale) => count === undefined ? key : `${key}.${new Intl.PluralRules(rulesLocale).select(count)}`;
+  const pluralKey = (rulesLocale: AppLocale) => count === undefined ? key : `${key}.${pluralRules(rulesLocale).select(count)}`;
   if (isLazyLocale(locale)) {
     const own = getLoadedLocaleBundle(locale)?.messages;
     // e.g. fr "many": try the locale's own .other before falling back to English.

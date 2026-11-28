@@ -19,7 +19,11 @@ import { isV2cAllowed, SnmpCommunityField, SnmpVersionField, type SnmpVersionCho
 import { SnmpSetupPanel } from './snmp-setup-panel';
 import { NarrowViewSwitch } from '@/components/layout/narrow-view-switch';
 import { snmpTrapCategoryLabel, snmpTrapStatusLabel } from './snmp-trap-labels';
-import { SnmpSetupWizard } from './snmp-setup-wizard';
+import dynamic from 'next/dynamic';
+import { OverlayFallback } from '@/components/ui/lazy-fallback';
+
+/** The setup wizard opens on demand; its code loads then, not with the page. */
+const SnmpSetupWizard = dynamic(() => import('./snmp-setup-wizard').then((module) => module.SnmpSetupWizard), { ssr: false, loading: OverlayFallback });
 import { SnmpUnknownTrapsRestricted, SnmpUnknownTrapsView } from './snmp-unknown-traps';
 import { snmpCredentialBusy, snmpCredentialDeleteMessage, snmpCredentialUsage } from './snmp-credential-usage';
 import { useConfirm } from '@/components/ui/confirm-dialog';

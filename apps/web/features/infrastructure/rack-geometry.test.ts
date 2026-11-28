@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RACK_IMAGE, RACK_UNIT_PITCH, RACK_UNITS, rackUnitAt, rackUnitBox, rackUnitFromDrop, rackUnitImageY } from './utils';
 
-// Centres of the rail labels measured on public/assets/rack-empty-42u.png (image pixels).
+// Centres of the rail labels measured on public/assets/rack-empty-42u.webp (lossless, pixel-identical to the former PNG) (image pixels).
 const LABEL_CENTER = { 42: 27.5, 41: 45.5, 21: 413.5, 20: 432, 19: 450.5, 18: 469, 2: 763, 1: 781 } as const;
 
 describe('rack U to y mapping', () => {

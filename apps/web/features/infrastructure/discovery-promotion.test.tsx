@@ -55,12 +55,13 @@ describe('discovery promotion link', () => {
 });
 
 describe('SNMP offer after the promoted device is created', () => {
-  it('lets an administrator open the existing SNMP wizard for the new device', () => {
+  it('lets an administrator open the existing SNMP wizard for the new device', async () => {
     const close = vi.fn();
     render(<DiscoveryPromotionSnmpOffer device={{ id: 'dev-1', name: 'sw-a' }} canConfigureSnmp close={close} />);
     expect(screen.getByRole('dialog', { name: 'Equipamento criado' })).toHaveTextContent('sw-a foi criado a partir do resultado da discovery.');
     fireEvent.click(screen.getByRole('button', { name: 'Configurar SNMP' }));
-    expect(screen.getByRole('dialog', { name: 'SNMP wizard' })).toHaveTextContent('dev-1:sw-a');
+    // The wizard is loaded on demand (next/dynamic), so it appears asynchronously.
+    expect(await screen.findByRole('dialog', { name: 'SNMP wizard' })).toHaveTextContent('dev-1:sw-a');
   });
 
   it('tells other roles that an administrator sets SNMP up, and closes', () => {

@@ -9,13 +9,14 @@ import { PageShell, ToolbarMore } from '@/components/layout/app-shell';
 import { listAllDevices, listInterfaces } from '@/features/infrastructure/api';
 import { listVlans } from '@/features/ipam/api';
 import { listOperationalAlerts } from '@/features/operations/api';
+import { useLiveAlertRefresh } from '@/features/operations/use-live-alert-refresh';
 import { AssetImage } from '@/features/infrastructure/components/asset-image';
 import { EquipmentTypeIcon } from '@/features/infrastructure/components/equipment-type-icon';
 import type { DeviceInterface } from '@/features/infrastructure/types';
 import { allPortLayoutPorts } from '@/features/infrastructure/utils';
 import { useSiteContext } from '@/lib/site-context';
 import { ObservedTopology } from './observed-topology';
-import { createTopologyConnection, createTopologyMap, deleteTopologyConnection, deleteTopologyMap, getTopologyConnectionPortAvailability, getTopologyMap, listTopologyMaps, replaceTopologyNodes, updateTopologyConnection } from './api';
+import { topologyDevicesKey, createTopologyConnection, createTopologyMap, deleteTopologyConnection, deleteTopologyMap, getTopologyConnectionPortAvailability, getTopologyMap, listTopologyMaps, replaceTopologyNodes, updateTopologyConnection } from './api';
 import { loadAllTopologyAlerts, summarizeTopologyDeviceAlerts, topologyDeviceImage, topologySeverityColor, type TopologyNodeAlertSummary } from './alerts';
 import { availableInterfaces, retainAvailableInterfaceId } from './port-availability';
 import { findTopologyNode } from './search';
@@ -145,9 +146,13 @@ export function TopologyPage() {
   const [analysisRequested, setAnalysisRequested] = useState(false);
   const maps = useQuery({ queryKey: ['topology', 'maps', siteId], queryFn: () => listTopologyMaps(siteId), enabled: Boolean(siteId) });
   const detail = useQuery({ queryKey: ['topology', selected], queryFn: () => getTopologyMap(selected), enabled: Boolean(selected) });
-  const devices = useQuery({ queryKey: ['topology', 'devices', siteId], queryFn: () => listAllDevices(siteId, ''), enabled: Boolean(siteId) });
+  const devices = useQuery({ queryKey: topologyDevicesKey(siteId), queryFn: () => listAllDevices(siteId, ''), enabled: Boolean(siteId) });
   const vlans = useQuery({ queryKey: ['topology', 'vlans', siteId], queryFn: () => listVlans(siteId), enabled: Boolean(siteId) });
-  const operationalAlerts = useQuery({ queryKey: ['topology', 'alerts', siteId], queryFn: async () => ({ items: await loadAllTopologyAlerts((page) => listOperationalAlerts(siteId, 100, page)) }), enabled: Boolean(siteId), refetchInterval: 30_000 });
+  // Unresolved alerts (the API's default) for the node badges. Refreshed when an alert event arrives on the
+  // shared live stream (or its fallback poll while the stream is down), not by reloading every page every 30 s.
+  const alertsKey = ['topology', 'alerts', siteId] as const;
+  const operationalAlerts = useQuery({ queryKey: alertsKey, queryFn: async () => ({ items: await loadAllTopologyAlerts((page) => listOperationalAlerts(siteId, 100, page)) }), enabled: Boolean(siteId) });
+  useLiveAlertRefresh([alertsKey]);
   const current = detail.data;
   const selectedConnection = current?.connections.find((connection) => connection.id === selectedEdgeId);
   const mapDeviceIds = current?.nodes.map((node) => node.deviceId) ?? [];

@@ -1,6 +1,8 @@
 import { apiFetch } from '@/lib/api/client';
 import type { SuccessResponse } from '@/lib/api/types';
 import type { TopologyConnection, TopologyMap, TopologyMapType, TopologyNode } from './types';
+/** One cache entry for the Site's full device list, shared by the topology map and the observed (SNMP) view. */
+export const topologyDevicesKey = (siteId: string) => ['topology', 'devices', siteId] as const;
 export const listTopologyMaps = (siteId?: string) => apiFetch<{ items: TopologyMap[]; total: number }>(`/api/v1/topology/maps${siteId ? `?siteId=${encodeURIComponent(siteId)}&pageSize=100` : '?pageSize=100'}`);
 export const getTopologyMap = (id: string) => apiFetch<TopologyMap>(`/api/v1/topology/maps/${id}`);
 export const getTopologyConnectionPortAvailability = (mapId: string, excludeConnectionId?: string) => apiFetch<{ usedInterfaceIds: string[] }>(`/api/v1/topology/maps/${mapId}/connection-port-availability${excludeConnectionId ? `?excludeConnectionId=${encodeURIComponent(excludeConnectionId)}` : ''}`);

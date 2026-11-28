@@ -121,4 +121,58 @@ describe('document title', () => {
     expect(stale.textContent).toBe(expected);
     view.unmount();
   });
+
+  it('a <title> added to <head> later is put back to the locale title', async () => {
+    document.head.innerHTML = `<title>${serverTitle}</title>`;
+    window.localStorage.setItem(STORAGE_KEYS.locale, 'de-DE');
+    const expected = (await loadLocaleBundle('de-DE')).messages['meta.title'];
+    const view = render(<I18nProvider><LocaleDocumentTitle /></I18nProvider>);
+    await settle();
+    const added = document.createElement('title');
+    added.textContent = serverTitle;
+    document.head.append(added);
+    await settle();
+    expect(added.textContent).toBe(expected);
+    // The new <title> is watched too: rewriting its text is undone as well.
+    added.textContent = serverTitle;
+    await settle();
+    expect(added.textContent).toBe(expected);
+    view.unmount();
+  });
+
+  it('style and script nodes added to <head> do not re-run the metadata update', async () => {
+    document.head.innerHTML = `<title>${serverTitle}</title><meta name="description" content="">`;
+    const view = render(<I18nProvider><LocaleDocumentTitle /></I18nProvider>);
+    await settle();
+    const lookups = vi.spyOn(document, 'querySelector');
+    const style = document.createElement('style');
+    style.textContent = '.a { color: red; }';
+    document.head.append(style, document.createElement('link'));
+    style.textContent = '.a { color: blue; }';
+    await settle();
+    expect(lookups.mock.calls.filter(([selector]) => selector === 'meta[name="description"]')).toHaveLength(0);
+    lookups.mockRestore();
+    view.unmount();
+  });
+});
+
+describe('plural rules', () => {
+  it('builds one Intl.PluralRules per language, not one per lookup', () => {
+    const PluralRules = Intl.PluralRules;
+    const constructed = vi.fn();
+    const Spy = function (this: unknown, ...args: ConstructorParameters<typeof Intl.PluralRules>) { constructed(args[0]); return new PluralRules(...args); } as unknown as typeof Intl.PluralRules;
+    const intl = Intl as { PluralRules: typeof Intl.PluralRules };
+    intl.PluralRules = Spy;
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        translateMessage('pt-PT', 'topbar.activeAlerts', undefined, { count: i });
+        translateMessage('en-US', 'topbar.activeAlerts', undefined, { count: i });
+      }
+      // At most one per language (zero when an earlier test already cached it).
+      expect(constructed.mock.calls.filter(([locale]) => locale === 'pt-PT').length).toBeLessThanOrEqual(1);
+      expect(constructed.mock.calls.filter(([locale]) => locale === 'en-US').length).toBeLessThanOrEqual(1);
+    } finally {
+      intl.PluralRules = PluralRules;
+    }
+  });
 });

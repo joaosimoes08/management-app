@@ -54,25 +54,26 @@ afterEach(() => {
 });
 
 describe('InfrastructureWorkspace', () => {
-  it('redirects the old Servidores tab to Equipamentos filtered to servers, keeping its host filters', () => {
+  it('redirects the old Servidores tab to Equipamentos filtered to servers, keeping its host filters', async () => {
     auth.hasRole.mockImplementation((role) => role === 'READ_ONLY');
     window.history.replaceState({}, '', '/infraestrutura?siteId=site-1&tab=hosts&hosts-state=STALE');
     render(<InfrastructureWorkspace />);
     expect(window.location.search).toBe('?siteId=site-1&tab=devices&hosts-state=STALE&type=SERVER');
     expect(screen.getByTestId('site-device-list')).toBeInTheDocument();
-    expect(screen.getByTestId('server-inventory')).toHaveTextContent('read-only');
+    // The Linux hosts panel is code-split (next/dynamic), so it appears asynchronously.
+    expect(await screen.findByTestId('server-inventory')).toHaveTextContent('read-only');
     expect(screen.getByRole('button', { name: 'Equipamentos' })).toHaveAttribute('aria-current', 'page');
     expect(screen.queryByRole('button', { name: 'linuxHosts.title' })).toBeNull();
     expect(within(screen.getByRole('group', { name: 'Tipo' })).getByRole('button', { name: /Servidores/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('status')).toHaveTextContent('Tipo: Servidores');
   });
 
-  it('shows the Linux hosts panel only while the Tipo filter is Servidores', () => {
+  it('shows the Linux hosts panel only while the Tipo filter is Servidores', async () => {
     auth.hasRole.mockImplementation((role) => role === 'READ_ONLY');
     window.history.replaceState({}, '', '/infraestrutura?siteId=site-1&tab=devices&type=SERVER&hosts-site=site-1');
     render(<InfrastructureWorkspace />);
     const type = screen.getByRole('group', { name: 'Tipo' });
-    expect(screen.getByTestId('server-inventory')).toBeInTheDocument();
+    expect(await screen.findByTestId('server-inventory')).toBeInTheDocument();
     fireEvent.click(within(type).getByRole('button', { name: /Switches/ }));
     expect(screen.queryByTestId('server-inventory')).toBeNull();
     const params = new URLSearchParams(window.location.search);
