@@ -13,7 +13,8 @@ import { useUiText } from '@/components/ui/use-ui-text';
 import { localizeServerText } from '@/lib/i18n/server-text';
 
 export { SeverityTag };
-const severityRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, WARNING: 2, LOW: 3, INFO: 3 };
+/** Unknown severities sort last (rank 9 below). */
+const severityRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, WARNING: 2, INFO: 3 };
 
 /** Dashboard alert list: only what still needs attention (OPEN + ACKNOWLEDGED), matching the severity tiles. SNOOZED is excluded. */
 async function listProblemAlerts(siteId: string | undefined): Promise<{ items: OperationalAlert[]; total: number }> {

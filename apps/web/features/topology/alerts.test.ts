@@ -57,7 +57,12 @@ describe('topologySeverityColor', () => {
     expect(topologySeverityColor('CRITICAL')).toBe('#b91c1c');
     expect(topologySeverityColor('HIGH')).toBe('#ea580c');
     expect(topologySeverityColor('WARNING')).toBe('#a16207');
-    expect(topologySeverityColor('LOW')).toBe('#1d4ed8');
+    expect(topologySeverityColor('INFO')).toBe('#1d4ed8');
+  });
+
+  it('draws a severity the API does not send (MEDIUM, LOW) in the neutral fallback colour', () => {
+    expect(topologySeverityColor('MEDIUM')).toBe('#475569');
+    expect(topologySeverityColor('LOW')).toBe('#475569');
   });
 });
 

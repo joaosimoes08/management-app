@@ -29,7 +29,9 @@ export const inventoryQualityKeys = {
   assignees: (siteId: string | null | undefined) => ['inventory-quality', 'assignees', siteId] as const,
 };
 
-export type OperationalAlert = { id: string; title: string; detail?: string; severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'WARNING' | 'INFO'; status?: 'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'RESOLVED'; entityType?: string | null; entityId?: string | null; relatedDeviceId?: string | null; occurredAt?: string; href?: string; source?: string; dedupKey?: string | null; siteId?: string | null; actionHref?: string | null; device?: AlertDevice | null };
+/** OperationalAlertSeverity in Prisma (AlertSeverityDto in the API): the only severities an alert can have. */
+export type AlertSeverity = 'CRITICAL' | 'HIGH' | 'WARNING' | 'INFO';
+export type OperationalAlert = { id: string; title: string; detail?: string; severity: AlertSeverity; status?: 'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'RESOLVED'; entityType?: string | null; entityId?: string | null; relatedDeviceId?: string | null; occurredAt?: string; href?: string; source?: string; dedupKey?: string | null; siteId?: string | null; actionHref?: string | null; device?: AlertDevice | null };
 export type AlertDevice = { id: string; name: string; managementIp?: string | null };
 export type InventoryQuality = { score?: number; total?: number; valid?: number; invalid?: number; stale?: number; deviceCount?: number; affectedDeviceCount?: number; validDeviceCount?: number; affectedEntityCount?: number; findingCount?: number; staleFindingCount?: number };
 export type FindingStatus = 'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'RESOLVED';
@@ -39,7 +41,7 @@ export type InventoryFinding = { id: string; siteId: string; rule: string; entit
 
 /** Raw OperationalAlert row: what acknowledge, snooze and resolve answer (no device, people or action label). */
 export type OperationalAlertRecord = {
-  id: string; dedupKey: string; source: string; severity: 'CRITICAL' | 'HIGH' | 'WARNING' | 'INFO'; status: 'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'RESOLVED';
+  id: string; dedupKey: string; source: string; severity: AlertSeverity; status: 'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'RESOLVED';
   siteId: string | null; entityType: string | null; entityId: string | null; title: string; detail: string; actionHref: string | null;
   occurrenceCount: number; firstOccurredAt: string; lastOccurredAt: string;
   acknowledgedById: string | null; acknowledgedAt: string | null; snoozedUntil: string | null; snoozeReason: string | null;
