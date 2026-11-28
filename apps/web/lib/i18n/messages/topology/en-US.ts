@@ -256,7 +256,7 @@ export const messages: Record<string, string> = {
   'topology.filters.severity.critical': 'Critical',
   'topology.filters.severity.high': 'High',
   'topology.filters.severity.warning': 'Warning / medium',
-  'topology.filters.severity.low': 'Low / informational',
+  'topology.filters.severity.info': 'Informational',
   'topology.filters.noLocation': 'No location',
   'topology.impactPanel.reason.origin': 'Source',
   'topology.impactPanel.reason.rack': 'In the rack',

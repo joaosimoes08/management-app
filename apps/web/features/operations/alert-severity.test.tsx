@@ -37,4 +37,12 @@ describe('alert severities follow the API (OperationalAlertSeverity)', () => {
   it('the topology legend uses only severities the API sends', () => {
     for (const [severity] of topologyLegendSeverities) expect(SEVERITY_ORDER).toContain(severity);
   });
+
+  it('the topology legend names INFO as informational, never as low', () => {
+    const infoKey = topologyLegendSeverities.find(([severity]) => severity === 'INFO')?.[1] ?? '';
+    expect(infoKey).toBe('topology.filters.severity.info');
+    expect(translateMessage('pt-PT', infoKey)).toBe('Informativo');
+    expect(translateMessage('en-US', infoKey)).toBe('Informational');
+    for (const [, key] of topologyLegendSeverities) expect(translateMessage('en-US', key)).not.toMatch(/low/i);
+  });
 });

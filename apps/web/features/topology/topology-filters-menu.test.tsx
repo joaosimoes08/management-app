@@ -38,6 +38,6 @@ describe('topology filters menu', () => {
     const legend = screen.getByRole('group', { name: 'Legenda do mapa' });
     expect(within(legend).getByText('Switch · 2')).toBeInTheDocument();
     expect(within(legend).getByText('Crítico')).toBeInTheDocument();
-    expect(within(legend).getByText('Baixo / informativo')).toBeInTheDocument();
+    expect(within(legend).getByText('Informativo')).toBeInTheDocument();
   });
 });

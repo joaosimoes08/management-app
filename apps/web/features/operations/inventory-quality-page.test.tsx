@@ -38,6 +38,26 @@ const renderPage = () => render(<QueryClientProvider client={new QueryClient({ d
 const calls = (part: string) => mock.mock.calls.map(([path]) => String(path)).filter((path) => path.includes(part));
 
 describe('InventoryQualityPage', () => {
+  it('sorts a severity the API does not send as the least severe', async () => {
+    const rows = [item('1', 'DEVICE_MISSING_SITE', { severity: 'INFO' }), item('2', 'DEVICE_MISSING_SITE', { severity: 'FUTURE_LEVEL' }), item('3', 'DEVICE_MISSING_SITE', { severity: 'CRITICAL' })];
+    mock.mockImplementation(async (path: string) => {
+      if (path.includes('/facets')) return facets;
+      if (path.includes('/assignees')) return people;
+      if (path.includes('/findings?')) return { items: rows, total: 3, page: 1, pageSize: 100 };
+      throw new Error(`unexpected ${path}`);
+    });
+    const order = () => screen.getAllByText(/^Finding \d$/).map((cell) => cell.textContent);
+    window.history.replaceState(null, '', '/qualidade-inventario?sort=severity');
+    renderPage();
+    await screen.findByText('Finding 1');
+    expect(order()).toEqual(['Finding 3', 'Finding 1', 'Finding 2']);
+    cleanup();
+    window.history.replaceState(null, '', '/qualidade-inventario?sort=-severity');
+    renderPage();
+    await screen.findByText('Finding 1');
+    expect(order()).toEqual(['Finding 2', 'Finding 1', 'Finding 3']);
+  });
+
   it('saves the current filters as a named view for the signed-in user', async () => {
     window.history.replaceState(null, '', '/qualidade-inventario?severity=HIGH');
     try {

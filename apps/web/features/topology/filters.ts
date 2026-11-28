@@ -33,7 +33,7 @@ export const topologyLegendSeverities: Array<[string, string]> = [
   ['CRITICAL', 'topology.filters.severity.critical'],
   ['HIGH', 'topology.filters.severity.high'],
   ['WARNING', 'topology.filters.severity.warning'],
-  ['INFO', 'topology.filters.severity.low'],
+  ['INFO', 'topology.filters.severity.info'],
 ];
 
 export const topologyTypeLabel = (type: string, ui: TopologyText = portugueseText) => (topologyTypeLabels[type] ? ui(topologyTypeLabels[type]) : type);
