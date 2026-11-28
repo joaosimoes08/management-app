@@ -73,7 +73,12 @@ export function AssetImage({ asset, alt, className, loading = 'lazy', fallback, 
       });
     return () => {
       active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        // Forget the revoked URL too, so returning to this key later never renders it as a broken image.
+        const revoked = objectUrl;
+        setLoaded((current) => (current.url === revoked ? { key: '', url: '' } : current));
+      }
     };
     // `key` covers every asset field the download depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -88,4 +88,26 @@ describe('AssetImage download cache (D4)', () => {
     await loadAssetBlob(asset);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('never renders a revoked URL when the asset switches A to B and back to A', async () => {
+    let next = 0;
+    const revoked = new Set<string>();
+    vi.stubGlobal('URL', Object.assign(URL, {
+      createObjectURL: vi.fn(() => `blob:asset-${++next}`),
+      revokeObjectURL: vi.fn((url: string) => { revoked.add(url); }),
+    }));
+    const pending = new Promise<Response>(() => undefined);
+    const fetchMock = vi.fn().mockResolvedValueOnce(okResponse()).mockReturnValueOnce(pending);
+    vi.stubGlobal('fetch', fetchMock);
+    const assetB = { id: 'asset-2', filename: 'b.png', mimeType: 'image/png' } as never;
+    const view = render(<AssetImage asset={asset} alt="front" />);
+    await screen.findByRole('img');
+    view.rerender(<AssetImage asset={assetB} alt="front" />);
+    expect(revoked.size).toBe(1);
+    view.rerender(<AssetImage asset={asset} alt="front" />);
+    const shown = screen.queryByRole('img');
+    if (shown) expect(revoked.has(shown.getAttribute('src') ?? '')).toBe(false);
+    const img = await screen.findByRole('img');
+    expect(revoked.has(img.getAttribute('src') ?? '')).toBe(false);
+  });
 });
