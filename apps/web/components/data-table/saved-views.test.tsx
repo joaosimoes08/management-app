@@ -90,7 +90,7 @@ describe('SavedViews', () => {
     render(<ToastProvider><Harness /></ToastProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'Copiar ligação desta vista' }));
     const toast = await screen.findByText('Não foi possível copiar a ligação');
-    expect(toast.closest('.toast-error')).not.toBeNull();
+    expect(toast.closest('.toast[data-kind="error"]')).not.toBeNull();
     expect(screen.queryByText('Ligação copiada')).not.toBeInTheDocument();
   });
 

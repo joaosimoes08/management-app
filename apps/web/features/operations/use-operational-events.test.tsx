@@ -1,7 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setApiTokenProvider } from '@/lib/api/client';
-import { openOperationalStreamCount, useOperationalEvents } from './use-operational-events';
+import { openOperationalStreamCount, reconnectDelay, useOperationalEvents } from './use-operational-events';
 
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ authenticated: true }) }));
 vi.mock('@/lib/runtime-config', () => ({ getPublicRuntimeConfig: () => ({ apiUrl: 'http://api' }) }));
@@ -47,9 +47,10 @@ describe('useOperationalEvents', () => {
   });
 
   it('reconnects with the fresh token after the token was refreshed while the stream was open', async () => {
-    // Run the 5 s reconnect delay at once; every other timer keeps its delay.
+    // With no jitter the first reconnect waits 500 ms: run it at once; every other timer keeps its delay.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     const realSetTimeout = window.setTimeout.bind(window);
-    vi.spyOn(window, 'setTimeout').mockImplementation(((handler: () => void, delay?: number) => realSetTimeout(handler, delay === 5_000 ? 0 : delay)) as typeof window.setTimeout);
+    vi.spyOn(window, 'setTimeout').mockImplementation(((handler: () => void, delay?: number) => realSetTimeout(handler, delay === reconnectDelay(0) ? 0 : delay)) as typeof window.setTimeout);
     let current = 'token-A';
     setApiTokenProvider(async () => current);
     const onEvent = vi.fn();
@@ -69,5 +70,30 @@ describe('useOperationalEvents', () => {
     expect(openOperationalStreamCount()).toBe(1);
     view.unmount();
     expect(openOperationalStreamCount()).toBe(0);
+  });
+
+  it('backs off reconnects 1, 2, 4… up to 30 s, with jitter in the upper half', () => {
+    expect([0, 1, 2, 3, 4, 5, 8].map((attempt) => reconnectDelay(attempt, () => 1))).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+    expect([0, 1, 5].map((attempt) => reconnectDelay(attempt, () => 0))).toEqual([500, 1_000, 15_000]);
+  });
+
+  it('polls the fallback only while the stream is down and the tab is visible, catching up when shown', async () => {
+    fetchMock.mockReset();
+    fetchMock.mockRejectedValue(new Error('offline'));
+    let visibility: DocumentVisibilityState = 'visible';
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
+    const fallback = vi.fn().mockResolvedValue('ok');
+    function Poller() { useOperationalEvents({ fallback, intervalMs: 40 }); return null; }
+    const view = render(<Poller />);
+    await waitFor(() => expect(fallback).toHaveBeenCalled());
+    visibility = 'hidden';
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    const hiddenCalls = fallback.mock.calls.length;
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 150)); });
+    expect(fallback.mock.calls.length).toBe(hiddenCalls);
+    visibility = 'visible';
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(fallback.mock.calls.length).toBe(hiddenCalls + 1);
+    view.unmount();
   });
 });

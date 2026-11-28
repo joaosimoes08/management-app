@@ -22,7 +22,8 @@ export type ThemeId = 'default' | 'slate-blue' | 'zinc-indigo' | 'sand-teal' | '
 /** 12 steps, Radix semantics: 1–2 backgrounds, 3–5 component fills, 6–8 borders, 9–10 solid, 11–12 text. */
 type Scale = readonly [string, string, string, string, string, string, string, string, string, string, string, string];
 type Status = { soft: string; line: string; text: string };
-type StatusSet = Record<'red' | 'amber' | 'green' | 'violet', Status>;
+/** orange is HIGH alert severity (toasts, severity tags), kept apart from amber (WARNING). */
+type StatusSet = Record<'red' | 'orange' | 'amber' | 'green' | 'violet', Status>;
 type Accent = { soft: string; line: string; text: string; focus: string; solid: string };
 type Variant = { gray: Scale; accent: Accent; status: StatusSet; sidebar: Scale };
 
@@ -47,36 +48,42 @@ const contrastDark: Scale = ['#000000', '#0a0a0a', '#1a1a1a', '#262626', '#33333
 // --- Status colours (soft background, border, text) ---------------------------------------------
 const radixStatusLight: StatusSet = {
   red: { soft: '#feebec', line: '#fdbdbe', text: '#ce2c31' },
+  orange: { soft: '#ffefd6', line: '#ffc182', text: '#a3460f' },
   amber: { soft: '#fff7c2', line: '#f3d673', text: '#9a5a00' },
   green: { soft: '#e6f6eb', line: '#adddc0', text: '#1d7550' },
   violet: { soft: '#f4f0fe', line: '#d4cafe', text: '#6550b9' },
 };
 const radixStatusDark: StatusSet = {
   red: { soft: '#3b1219', line: '#72232d', text: '#ff9592' },
+  orange: { soft: '#331e0b', line: '#66350c', text: '#ff9f5a' },
   amber: { soft: '#302008', line: '#5c3d05', text: '#ffca16' },
   green: { soft: '#132d21', line: '#20573e', text: '#3dd68c' },
   violet: { soft: '#291f43', line: '#473876', text: '#baa7ff' },
 };
 const twStatusLight: StatusSet = {
   red: { soft: '#fef2f2', line: '#fecaca', text: '#b91c1c' },
+  orange: { soft: '#fff7ed', line: '#fed7aa', text: '#c2410c' },
   amber: { soft: '#fffbeb', line: '#fde68a', text: '#b45309' },
   green: { soft: '#f0fdf4', line: '#bbf7d0', text: '#15803d' },
   violet: { soft: '#f5f3ff', line: '#ddd6fe', text: '#6d28d9' },
 };
 const twStatusDark: StatusSet = {
   red: { soft: '#450a0a', line: '#991b1b', text: '#f87171' },
+  orange: { soft: '#431407', line: '#9a3412', text: '#fb923c' },
   amber: { soft: '#451a03', line: '#92400e', text: '#fbbf24' },
   green: { soft: '#052e16', line: '#166534', text: '#4ade80' },
   violet: { soft: '#2e1065', line: '#5b21b6', text: '#a78bfa' },
 };
 const contrastStatusLight: StatusSet = {
   red: { soft: '#fff0f0', line: '#a00000', text: '#a00000' },
+  orange: { soft: '#fff1e5', line: '#8a3600', text: '#8a3600' },
   amber: { soft: '#fff6e0', line: '#7a4100', text: '#7a4100' },
   green: { soft: '#ecfbef', line: '#005c1a', text: '#005c1a' },
   violet: { soft: '#f5f0ff', line: '#4c1d95', text: '#4c1d95' },
 };
 const contrastStatusDark: StatusSet = {
   red: { soft: '#2a0505', line: '#ff9b9b', text: '#ff9b9b' },
+  orange: { soft: '#2a1300', line: '#ffb37a', text: '#ffb37a' },
   amber: { soft: '#2a1a00', line: '#ffd27a', text: '#ffd27a' },
   green: { soft: '#032010', line: '#7ee2a0', text: '#7ee2a0' },
   violet: { soft: '#1d0f3d', line: '#c9b5ff', text: '#c9b5ff' },
@@ -156,7 +163,7 @@ export const themes: ThemeDefinition[] = [
 export const defaultLightReference: ThemeTokens = {
   canvas: '#e9eef5', panel: '#ffffff', 'panel-2': '#faf9f9', 'panel-3': '#edf2f8', text: '#17243a', 'text-3': '#57667c', 'line-strong': '#8c8a91', line: '#dce4ef',
   focus: '#4f66c5', accent: '#315fc5', inverse: '#222222',
-  'red-text': '#a14c41', 'red-soft': '#fff0ed', 'amber-text': '#946528', 'amber-soft': '#fff4df', 'green-text': '#32734d', 'green-soft': '#ecf7ef',
+  'red-text': '#a14c41', 'red-soft': '#fff0ed', 'orange-text': '#a3460f', 'orange-soft': '#fff1e3', 'amber-text': '#946528', 'amber-soft': '#fff4df', 'green-text': '#32734d', 'green-soft': '#ecf7ef',
   'blue-text': '#315fc5', 'blue-soft': '#edf2ff', 'violet-text': '#755f95', 'violet-soft': '#f1ecf8',
   'sb-bg': '#14233b', 'sb-raised': '#1d304d', 'sb-text': '#e7edf8', 'sb-muted': '#96a7c0', 'sb-active': '#315fc5',
 };
