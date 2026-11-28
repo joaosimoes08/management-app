@@ -1,6 +1,7 @@
 import { Prisma, PrismaClient } from '@simoes/database';
 import { interfaceTrafficRates } from '../snmp/metrics';
 import { AlertSeverityDto, UpsertOperationalAlert } from './dto';
+import { TRACKED_ALERT_WHERE } from './alert-tracking';
 
 /**
  * Round 2 #7: SNMP interface alerts on the existing Alertas page (source SNMP_INTERFACE), computed from the two latest
@@ -86,7 +87,7 @@ export async function collectInterfaceAlerts(prisma: PrismaClient, now = new Dat
     ) s
     WHERE c."enabled" = true AND d."status" <> 'RETIRED'
     ORDER BY c."deviceId", s."observedAt" DESC`);
-  const openKeys = (await prisma.operationalAlert.findMany({ where: { source: INTERFACE_ALERT_SOURCE, status: { not: 'RESOLVED' } }, select: { dedupKey: true } })).map((item) => item.dedupKey);
+  const openKeys = (await prisma.operationalAlert.findMany({ where: { source: INTERFACE_ALERT_SOURCE, ...TRACKED_ALERT_WHERE }, select: { dedupKey: true } })).map((item) => item.dedupKey);
   if (!snapshots.length) return { ...planInterfaceAlerts([], new Set(), openKeys, now), devices: 0 };
   const observations = await prisma.snmpInterfaceObservation.findMany({
     where: { snapshotId: { in: snapshots.map((item) => item.id) } },

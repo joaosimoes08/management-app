@@ -50,4 +50,10 @@ export type UpsertOperationalAlert = {
   actionHref?: string | null;
   /** Absolute occurrence count for grouped alerts (e.g. a flapping port); omitted means +1 per upsert. */
   occurrenceCount?: number;
+  /**
+   * When the newest underlying occurrence happened (e.g. the latest trap's receivedAt). A manually resolved alert is
+   * reopened only by an occurrence newer than its resolve (or after its condition was reported cleared); it also sets
+   * lastOccurredAt. Omitted for level conditions (health, capacity, polling), which have no discrete occurrence.
+   */
+  occurredAt?: Date;
 };

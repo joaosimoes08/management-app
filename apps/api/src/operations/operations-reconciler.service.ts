@@ -69,18 +69,27 @@ export class OperationsReconcilerService implements OnModuleInit, OnModuleDestro
     const stoppedPolling = pollingStoppedAlerts(pollConfigs, new Date());
     const unreachable = unreachableAlerts(unreachableConfigs);
     const system: UpsertOperationalAlert[] = redis ? [] : [{ dedupKey: 'system:redis-unavailable', source: 'SYSTEM_HEALTH', severity: AlertSeverityDto.CRITICAL, title: 'Redis / BullMQ indisponível', detail: 'As filas e os eventos em tempo real estão indisponíveis. A aplicação continua a usar PostgreSQL e polling.', actionHref: '/definicoes?tab=system' }];
+    // M5: a list over its cap of 100 keeps the extra (still active) keys instead of switching off auto-resolve for the
+    // whole source. The extra keys are read as ids only, and only when a list is actually over the cap.
+    const overflow = async <T,>(rows: unknown[], query: () => Promise<T[]>, key: (row: T) => string) => (rows.length > 100 ? (await query()).map(key) : []);
+    const [failedKeys, pendingKeys, unreachableKeys, driftKeys] = await Promise.all([
+      overflow(failedDiscovery, () => this.prisma.discoveryJob.findMany({ where: { status: 'FAILED', createdAt: { gte: cutoff } }, select: { id: true } }), (job) => `discovery:failed:${job.id}`),
+      overflow(pendingDiscovery, () => this.prisma.discoveryJob.findMany({ where: { results: { some: { status: 'PENDING' } } }, select: { id: true } }), (job) => `discovery:review:${job.id}`),
+      overflow(unreachableConfigs, () => this.prisma.snmpDeviceConfig.findMany({ where: { enabled: true, consecutiveFailures: { gte: failureThreshold }, device: { status: { not: 'RETIRED' } } }, select: { deviceId: true } }), (config) => `snmp:unreachable:${config.deviceId}`),
+      overflow(drifts, () => this.prisma.snmpDrift.findMany({ where: { status: 'PENDING', createdAt: { lte: driftCutoff } }, select: { id: true } }), (drift) => `snmp:drift:${drift.id}`),
+    ]);
     await this.operations.reconcileSource('SYSTEM_HEALTH', system);
     await this.operations.reconcileSource('DISCOVERY', [
       ...failedDiscovery.slice(0, 100).map((job) => ({ dedupKey: `discovery:failed:${job.id}`, source: 'DISCOVERY', severity: AlertSeverityDto.WARNING, siteId: job.subnet.siteId, entityType: 'DiscoveryJob', entityId: job.id, title: `Discovery falhou em ${job.subnet.cidr}`, detail: job.errorMessage ?? 'A execução terminou com erro.', actionHref: `/descoberta?jobId=${job.id}` })),
       ...pendingDiscovery.slice(0, 100).map((job) => ({ dedupKey: `discovery:review:${job.id}`, source: 'DISCOVERY', severity: AlertSeverityDto.INFO, siteId: job.subnet.siteId, entityType: 'DiscoveryJob', entityId: job.id, title: 'Discovery pendente de revisão', detail: `${job._count.results} resultado(s) aguardam revisão.`, actionHref: `/descoberta?jobId=${job.id}` })),
-    ], undefined, failedDiscovery.length <= 100 && pendingDiscovery.length <= 100);
+    ], undefined, true, [], [...failedKeys, ...pendingKeys]);
     await this.operations.reconcileSource('SNMP_POLL', [
       ...unreachable.slice(0, 100),
       ...stoppedPolling.slice(0, 100),
-    ], undefined, unreachable.length <= 100 && stoppedPolling.length <= 100);
+    ], undefined, true, [], [...unreachableKeys, ...stoppedPolling.slice(100).map((alert) => alert.dedupKey)]);
     await this.operations.reconcileSource('SNMP_TRAP', trapAlerts.candidates, undefined, trapAlerts.resolveMissing, trapAlerts.resolveKeys);
-    await this.operations.reconcileSource(TRAP_SOURCE_ALERT_SOURCE, trapSourceAlerts.candidates, undefined, trapSourceAlerts.resolveMissing, trapSourceAlerts.resolveKeys);
-    await this.operations.reconcileSource('SNMP_DRIFT', drifts.slice(0, 100).map((drift) => ({ dedupKey: `snmp:drift:${drift.id}`, source: 'SNMP_DRIFT', severity: AlertSeverityDto.HIGH, siteId: drift.device.siteId, entityType: 'SnmpDrift', entityId: drift.id, title: 'Divergência SNMP pendente', detail: `${drift.device.name}: ${drift.field}`, actionHref: '/snmp' })), undefined, drifts.length <= 100);
+    await this.operations.reconcileSource(TRAP_SOURCE_ALERT_SOURCE, trapSourceAlerts.candidates, undefined, trapSourceAlerts.resolveMissing, trapSourceAlerts.resolveKeys, trapSourceAlerts.stillActiveKeys);
+    await this.operations.reconcileSource('SNMP_DRIFT', drifts.slice(0, 100).map((drift) => ({ dedupKey: `snmp:drift:${drift.id}`, source: 'SNMP_DRIFT', severity: AlertSeverityDto.HIGH, siteId: drift.device.siteId, entityType: 'SnmpDrift', entityId: drift.id, title: 'Divergência SNMP pendente', detail: `${drift.device.name}: ${drift.field}`, actionHref: '/snmp' })), undefined, true, [], driftKeys);
     if (Date.now() - this.interfaceAlertsAt >= INTERFACE_ALERT_INTERVAL_MS) {
       this.interfaceAlertsAt = Date.now();
       await this.stage(INTERFACE_ALERT_SOURCE, async () => {

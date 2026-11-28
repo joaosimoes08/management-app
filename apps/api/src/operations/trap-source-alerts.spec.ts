@@ -66,7 +66,7 @@ test('collectTrapSourceAlerts reads grouped counts, ignores self-tests and maps 
 
 test('no bad traps in 24 h: nothing to raise and open source alerts resolve', async () => {
   const db = { snmpTrapEvent: { groupBy: async () => [] }, device: { findMany: async () => [] }, operationalAlert: { findMany: async () => [] } };
-  assert.deepEqual(await collectTrapSourceAlerts(db as never, at(24 * 60)), { candidates: [], resolveKeys: [], resolveMissing: true });
+  assert.deepEqual(await collectTrapSourceAlerts(db as never, at(24 * 60)), { candidates: [], resolveKeys: [], resolveMissing: true, stillActiveKeys: [] });
 });
 
 test('a source IP documented in two sites is logged and left without a site instead of picking the last one', () => {
@@ -131,9 +131,9 @@ test('a non-admin who sees only one of the two sites does not see the ambiguous 
   const service = new OperationsService(prisma as never, access as never, {} as never, {} as never);
   const viewer = await service.list({ id: 'viewer', roles: ['VIEWER'] } as never);
   const titles = viewer.items.map((item: any) => item.title as string);
-  assert.equal(titles.length, 2, 'site-a alert and the unknown-IP alert only');
+  assert.equal(titles.length, 1, 'the site-a alert only');
   assert.ok(titles.some((title) => title.includes('10.0.0.2 (sw-2)')));
-  assert.ok(titles.some((title) => title.includes('10.0.0.9')));
+  assert.ok(!titles.some((title) => title.includes('10.0.0.9')), 'L9: an unknown source IP (no site) is ADMIN-only too');
   assert.ok(!titles.some((title) => title.includes('10.0.0.1') || title.includes('sw-b')), 'ambiguous IP and the other site\'s device stay hidden');
   const admin = await service.list({ id: 'admin', roles: ['ADMIN'] } as never);
   assert.equal(admin.items.length, 3, 'admins still see the ambiguous alert');
@@ -153,7 +153,9 @@ test('regression: an open trap-source alert moves to ADMIN-only when its IP beco
       findUnique: async ({ where }: any) => store.get(where.dedupKey) ?? null,
       upsert: async ({ create }: any) => { const alert = { id: 'alert-1', userStates: [], ...create }; store.set(create.dedupKey, alert); return alert; },
       update: async ({ where, data }: any) => { const alert = [...store.values()].find((item) => item.id === where.id); for (const [field, value] of Object.entries(data)) if (value !== undefined) alert[field] = value; return alert; },
-      updateMany: async () => ({ count: 0 }),
+      create: async ({ data }: any) => { const alert = { id: 'alert-1', userStates: [], ...data }; store.set(data.dedupKey, alert); return alert; },
+      // refreshOpen writes changed fields with a conditional updateMany by id
+      updateMany: async ({ where, data }: any) => { const alert = typeof where.id === 'string' ? [...store.values()].find((item) => item.id === where.id && item.status !== 'RESOLVED') : undefined; if (!alert) return { count: 0 }; Object.assign(alert, data); return { count: 1 }; },
       findMany: async () => [...store.values()],
     },
     operationalAlertUserState: { updateMany: async () => ({ count: 0 }) },
@@ -198,4 +200,28 @@ test('regression: an open trap-source alert moves to ADMIN-only when its IP beco
   await reconcile([swA]);
   assert.equal(store.get(key).siteId, 'site-a');
   assert.equal((await service.list(viewer)).items.length, 1);
+});
+
+test('L9: a source IP with no known device is ADMIN-only (entityType set); a single-site device keeps the site check only', () => {
+  const lastAt = new Date('2026-11-23T10:00:00Z');
+  const map = trapSourceDeviceMap([{ managementIp: '10.0.0.2', siteId: 'site-a', name: 'sw-2' }], () => undefined, new Map());
+  const plan = planTrapSourceAlerts([
+    { sourceAddress: '10.0.0.2', status: 'UNMATCHED', errorCode: null, count: 1, lastAt },
+    { sourceAddress: '10.0.0.9', status: 'UNMATCHED', errorCode: null, count: 2, lastAt },
+  ], new Map(), map);
+  const known = plan.candidates.find((alert) => alert.dedupKey === trapSourceDedupKey('10.0.0.2'))!;
+  const unknown = plan.candidates.find((alert) => alert.dedupKey === trapSourceDedupKey('10.0.0.9'))!;
+  assert.deepEqual([known.siteId, known.entityType], ['site-a', null]);
+  assert.deepEqual([unknown.siteId ?? null, unknown.entityType, unknown.entityId], [null, TRAP_SOURCE_AMBIGUOUS_ENTITY, '10.0.0.9']);
+  assert.equal(unknown.occurredAt?.getTime(), lastAt.getTime());
+});
+
+test('M5: over the trap-source cap the extra sources are kept as still active and resolveMissing stays on', () => {
+  const lastAt = new Date('2026-11-23T10:00:00Z');
+  const bad = Array.from({ length: 120 }, (_, n) => ({ sourceAddress: `10.1.0.${n}`, status: 'UNMATCHED', errorCode: null, count: 1, lastAt }));
+  const plan = planTrapSourceAlerts(bad, new Map(), new Map());
+  assert.equal(plan.candidates.length, 100);
+  assert.equal(plan.stillActiveKeys.length, 20);
+  assert.equal(plan.resolveMissing, true);
+  assert.ok(!plan.stillActiveKeys.some((key) => plan.candidates.some((candidate) => candidate.dedupKey === key)));
 });

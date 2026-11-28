@@ -117,8 +117,22 @@ function isCleared(trap: TrapAlertSource, clearKey: string | undefined, index: R
 /** Port traps (linkDown, err-disable: clear scope "interface") are grouped per device and port (SNMP Phase 1 step 2.1). */
 function isPortTrap(decoded: ReturnType<typeof decodeTrap>) { return !!decoded.clearKey && decoded.clearKey.startsWith('interface:'); }
 
-/** One alert per device + port for repeated linkDowns; `snmp:trap:<scope>:interface:<ifIndex>`. */
+/** One alert per device + port for repeated linkDowns; `snmp:trap:<scope>:interface:<ifIndex>`. Other traps with a clear key group the same way. */
 export function trapGroupDedupKey(trap: Pick<TrapAlertSource, 'deviceId' | 'sourceAddress'>, clearKey: string) { return `snmp:trap:${scope(trap)}:${clearKey}`; }
+
+/** Fallback group for a repeated trap without a clear key: one alert per device (or source IP) and trap OID. */
+export function trapOidGroupDedupKey(trap: Pick<TrapAlertSource, 'deviceId' | 'sourceAddress'>, trapOid: string) { return `snmp:trap:${scope(trap)}:oid:${trapOid.replace(/^\./, '')}`; }
+
+/**
+ * The alert key a non-port problem trap belongs to (H3): scope|clearKey when the trap can be cleared, else scope|trapOid,
+ * so a device repeating the same trap updates one alert instead of opening one per trap. Only a trap with neither keeps
+ * its own per-trap key.
+ */
+export function trapProblemGroupKey(trap: Pick<TrapAlertSource, 'id' | 'dedupKey' | 'deviceId' | 'sourceAddress' | 'trapOid'>, decoded: ReturnType<typeof decodeTrap>) {
+  if (decoded.clearKey) return trapGroupDedupKey(trap, decoded.clearKey);
+  if (trap.trapOid) return trapOidGroupDedupKey(trap, trap.trapOid);
+  return trapAlertDedupKey(trap);
+}
 
 /** Decides whether a port trap may raise an alert: only uplinks (documented link to another network device). */
 export type UplinkCheck = (trap: TrapAlertSource, decoded: ReturnType<typeof decodeTrap>) => boolean;
@@ -147,7 +161,15 @@ export function planTrapAlerts(problems: TrapAlertSource[], recoveries: TrapReco
   const isUplink = options.isUplink ?? (() => true);
   const candidates: UpsertOperationalAlert[] = [];
   const resolve = new Set<string>();
-  const groups = new Map<string, { latest: TrapAlertSource; decoded: ReturnType<typeof decodeTrap>; count: number }>();
+  const groups = new Map<string, { latest: TrapAlertSource; decoded: ReturnType<typeof decodeTrap>; count: number; port: boolean }>();
+  const addToGroup = (key: string, trap: TrapAlertSource, decoded: ReturnType<typeof decodeTrap>, port: boolean) => {
+    const group = groups.get(key);
+    if (!group) groups.set(key, { latest: trap, decoded, count: 1, port });
+    else {
+      group.count += 1;
+      if (trap.receivedAt.getTime() > group.latest.receivedAt.getTime()) Object.assign(group, { latest: trap, decoded });
+    }
+  };
   for (const trap of problems) {
     const decoded = decodeTrap(trap.trapOid, trap.varbinds);
     if (decoded.known && !decoded.alertable) { resolve.add(trapAlertDedupKey(trap)); continue; }
@@ -156,35 +178,47 @@ export function planTrapAlerts(problems: TrapAlertSource[], recoveries: TrapReco
       // a pre-Phase-1 per-trap alert for this port is replaced by the group alert
       resolve.add(trapAlertDedupKey(trap));
       if (!isUplink(trap, decoded)) { resolve.add(key); continue; }
-      const group = groups.get(key);
-      if (!group) groups.set(key, { latest: trap, decoded, count: 1 });
-      else {
-        group.count += 1;
-        if (trap.receivedAt.getTime() > group.latest.receivedAt.getTime()) Object.assign(group, { latest: trap, decoded });
-      }
+      addToGroup(key, trap, decoded, true);
       continue;
     }
-    if (isCleared(trap, decoded.clearKey, index)) { resolve.add(trapAlertDedupKey(trap)); continue; }
+    const key = trapProblemGroupKey(trap, decoded);
+    if (key !== trapAlertDedupKey(trap)) {
+      // a pre-grouping per-trap alert for this trap is replaced by the group alert
+      resolve.add(trapAlertDedupKey(trap));
+      addToGroup(key, trap, decoded, false);
+      continue;
+    }
+    if (isCleared(trap, decoded.clearKey, index)) { resolve.add(key); continue; }
     const where = trap.device?.name ?? trap.sourceAddress;
     candidates.push({
-      dedupKey: trapAlertDedupKey(trap), source: 'SNMP_TRAP', severity: severityOf(trap.severity),
+      dedupKey: key, source: 'SNMP_TRAP', severity: severityOf(trap.severity),
       siteId: trap.device?.siteId ?? trap.enrollment?.siteId, entityType: 'SnmpTrapEvent', entityId: trap.id,
       title: decoded.known ? trapAlertTitle(decoded) : `Trap SNMP ${trap.category ?? trap.trapOid ?? 'relevante'}`,
       detail: decoded.known ? `${where} · ${decoded.summary}` : where,
-      actionHref: '/snmp',
+      actionHref: '/snmp', occurredAt: trap.receivedAt,
     });
   }
-  for (const [key, { latest, decoded, count }] of groups) {
-    // the latest linkDown of the port decides: a later linkUp clears the whole group
+  for (const [key, { latest, decoded, count, port }] of groups) {
+    // the latest trap of the group decides: a later recovery (linkUp, FRU back, …) clears the whole group
     if (isCleared(latest, decoded.clearKey, index)) { resolve.add(key); continue; }
     const where = latest.device?.name ?? latest.sourceAddress;
     const occurrences = Math.max(count, options.openCounts?.get(key) ?? 0);
+    if (!port) {
+      candidates.push({
+        dedupKey: key, source: 'SNMP_TRAP', severity: severityOf(latest.severity),
+        siteId: latest.device?.siteId ?? latest.enrollment?.siteId, entityType: 'SnmpTrapEvent', entityId: latest.id,
+        title: decoded.known ? trapAlertTitle(decoded) : `Trap SNMP ${latest.category ?? latest.trapOid ?? 'relevante'}`,
+        detail: `${decoded.known ? `${where} · ${decoded.summary}` : where}${occurrences > 1 ? ` · ${occurrences} ocorrências` : ''}`,
+        actionHref: '/snmp', occurrenceCount: occurrences, occurredAt: latest.receivedAt,
+      });
+      continue;
+    }
     candidates.push({
       dedupKey: key, source: 'SNMP_TRAP', severity: severityOf(latest.severity === 'CRITICAL' ? 'CRITICAL' : 'HIGH'),
       siteId: latest.device?.siteId ?? latest.enrollment?.siteId, entityType: 'SnmpTrapEvent', entityId: latest.id,
       title: `Uplink em baixo: ${where} ${decoded.subject ?? decoded.clearKey}`,
       detail: `${where} · ${decoded.summary}${occurrences > 1 ? ` · ${occurrences} ocorrências` : ''}. Resolve-se com o linkUp seguinte da mesma porta.`,
-      actionHref: '/snmp', occurrenceCount: occurrences,
+      actionHref: '/snmp', occurrenceCount: occurrences, occurredAt: latest.receivedAt,
     });
   }
   const active = new Set(candidates.map((candidate) => candidate.dedupKey));
@@ -202,7 +236,7 @@ export function clearedTrapAlertKeys(problems: TrapAlertSource[], recoveries: Tr
   return problems.flatMap((trap) => {
     const decoded = decodeTrap(trap.trapOid, trap.varbinds);
     if (!isCleared(trap, decoded.clearKey, index)) return [];
-    return isPortTrap(decoded) ? [trapAlertDedupKey(trap), trapGroupDedupKey(trap, decoded.clearKey!)] : [trapAlertDedupKey(trap)];
+    return [trapAlertDedupKey(trap), trapGroupDedupKey(trap, decoded.clearKey!)];
   });
 }
 
@@ -346,17 +380,20 @@ export function planTrapSourceAlerts(bad: TrapSourceRow[], acceptedAt: Map<strin
     const parts = [item.unmatched ? `${item.unmatched} sem equipamento/credencial correspondente` : '', item.rejected ? `${item.rejected} rejeitado(s)${item.codes.size ? ` (${[...item.codes].sort().join(', ')})` : ''}` : ''].filter(Boolean);
     candidates.push({
       dedupKey: key, source: TRAP_SOURCE_ALERT_SOURCE, severity: AlertSeverityDto.WARNING, siteId: device?.siteId ?? null,
-      // ambiguous IP: names devices from two sites, so it gets an entityType and canSeeAlert limits it to ADMIN
-      entityType: device?.ambiguous ? TRAP_SOURCE_AMBIGUOUS_ENTITY : null, entityId: device?.ambiguous ? sourceAddress : null, occurrenceCount: item.count,
+      // ambiguous IP (names devices from two sites), or no device / a device without a site (L9): no site to scope it to, so it gets an
+      // entityType and canSeeAlert limits the site-less alert to ADMIN
+      entityType: device?.siteId && !device.ambiguous ? null : TRAP_SOURCE_AMBIGUOUS_ENTITY, entityId: device?.siteId && !device.ambiguous ? null : sourceAddress, occurrenceCount: item.count,
       title: `Traps SNMP não aceites de ${sourceAddress}${device ? ` (${device.name})` : ''}`,
       detail: `Últimas 24 h: ${parts.join('; ')}. Último: ${item.lastAt.toISOString()}. Verifica o IP de gestão, a credencial TRAP (SNMPv3) e o Engine ID configurado no equipamento.`,
-      actionHref: '/snmp',
+      actionHref: '/snmp', occurredAt: item.lastAt,
     });
   }
-  return { candidates: candidates.slice(0, TRAP_SOURCE_CAP), resolveMissing: candidates.length <= TRAP_SOURCE_CAP, resolveKeys };
+  // M5: over the cap the extra sources are still active, so they are kept (stillActiveKeys) rather than turning
+  // auto-resolve off for everything.
+  return { candidates: candidates.slice(0, TRAP_SOURCE_CAP), resolveMissing: true, resolveKeys, stillActiveKeys: candidates.slice(TRAP_SOURCE_CAP).map((candidate) => candidate.dedupKey) };
 }
 
-/** entityType of ambiguous trap-source alerts: canSeeAlert shows a site-less alert with an entityType to ADMIN only. */
+/** entityType of site-less trap-source alerts (ambiguous or unknown IP): canSeeAlert shows a site-less alert with an entityType to ADMIN only. */
 export const TRAP_SOURCE_AMBIGUOUS_ENTITY = 'SnmpTrapSource';
 export type TrapSourceDevice = { siteId: string | null; name: string; ambiguous?: boolean };
 const AMBIGUOUS_LOG_CAP = 10_000;

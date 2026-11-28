@@ -1,5 +1,6 @@
 import { Prisma, PrismaClient } from '@simoes/database';
 import { AlertSeverityDto, UpsertOperationalAlert } from './dto';
+import { TRACKED_ALERT_WHERE } from './alert-tracking';
 
 /**
  * SNMP Phase 2 step 9: polling-based health alerts (source SNMP_HEALTH) on the existing Alertas pipeline, computed from
@@ -264,14 +265,17 @@ export async function collectHealthAlerts(prisma: PrismaClient, now = new Date()
       select: { deviceId: true, observedAt: true, bootedAt: true, rebootDetectedAt: true, cpu5sPercent: true, cpu1mPercent: true, cpu5mPercent: true, memoryUsedPercent: true, data: true, device: { select: { name: true, siteId: true, snmpConfig: { select: { intervalMinutes: true } } } } },
     }),
     prisma.operationalAlert.findMany({
-      where: { source: HEALTH_ALERT_SOURCE, OR: [{ status: { not: 'RESOLVED' } }, { status: 'RESOLVED', resolvedById: { not: null }, resolvedAt: { gte: new Date(now.getTime() - REBOOT_ALERT_WINDOW_MS) } }] },
-      select: { dedupKey: true, status: true, resolvedAt: true },
+      where: { source: HEALTH_ALERT_SOURCE, OR: [...TRACKED_ALERT_WHERE.OR, { status: 'RESOLVED', resolvedById: { not: null }, resolvedAt: { gte: new Date(now.getTime() - REBOOT_ALERT_WINDOW_MS) } }] },
+      select: { dedupKey: true, status: true, resolvedAt: true, resolutionKind: true, clearedAt: true },
     }),
   ]);
   const state: HealthAlertState = { openKeys: new Set(), manuallyResolvedAt: new Map() };
   for (const alert of alerts) {
-    if (alert.status !== 'RESOLVED') state.openKeys.add(alert.dedupKey);
-    else if (alert.resolvedAt) state.manuallyResolvedAt.set(alert.dedupKey, alert.resolvedAt);
+    if (alert.status !== 'RESOLVED') { state.openKeys.add(alert.dedupKey); continue; }
+    if (alert.resolvedAt) state.manuallyResolvedAt.set(alert.dedupKey, alert.resolvedAt);
+    // A manual resolve whose condition has not cleared yet is still tracked: once the condition clears it lands in
+    // resolveKeys, which marks it cleared so the next occurrence may reopen it (reconcileSource).
+    if (alert.resolutionKind === 'MANUAL' && !alert.clearedAt && !alert.dedupKey.endsWith(':REBOOT')) state.openKeys.add(alert.dedupKey);
   }
   if (!rows.length) return { ...planHealthAlerts([], state, now), devices: 0 };
   const deviceIds = rows.map((row) => row.deviceId);

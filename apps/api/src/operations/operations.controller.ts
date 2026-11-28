@@ -20,4 +20,5 @@ export class OperationsController {
   @Patch('alerts/:id/snooze') @Roles('ADMIN', 'NETWORK_OPERATOR', 'SYSTEMS_OPERATOR') snooze(@Req() req: { user: AuthenticatedUser }, @Param('id') id: string, @Body() dto: SnoozeAlertDto) { return this.service.snooze(req.user, id, dto); }
   @Patch('alerts/:id/resolve') @Roles('ADMIN', 'NETWORK_OPERATOR', 'SYSTEMS_OPERATOR') resolve(@Req() req: { user: AuthenticatedUser }, @Param('id') id: string, @Body() dto: ResolveAlertDto) { return this.service.resolve(req.user, id, dto); }
   @Patch('alerts/read-all') readAll(@Req() req: { user: AuthenticatedUser }) { return this.service.readAll(req.user); }
+  @Patch('alerts/:id/read') markRead(@Req() req: { user: AuthenticatedUser }, @Param('id', new ParseUUIDPipe()) id: string) { return this.service.markRead(req.user, id); }
 }
