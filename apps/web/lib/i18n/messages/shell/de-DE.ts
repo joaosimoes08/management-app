@@ -62,5 +62,4 @@ export const messages: Record<string, string> = {
   'shell.auth.keycloakUnreachable': 'Keycloak ist nicht erreichbar.',
   'shell.auth.setupCheckFailed': 'Die Ersteinrichtung konnte nicht überprüft werden.',
   'shell.auth.startFailed': 'Die Authentifizierung konnte nicht gestartet werden.',
-  'shell.recentItems.kind.device': 'Gerät',
 } satisfies Record<ShellMessageKey, string>;

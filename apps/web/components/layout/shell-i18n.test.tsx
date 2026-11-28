@@ -72,7 +72,6 @@ const keyed: Array<[key: string, portuguese: string, params?: Record<string, str
   ['shell.auth.keycloakUnreachable', 'Não foi possível contactar o Keycloak.'],
   ['shell.auth.setupCheckFailed', 'Não foi possível validar o setup inicial.'],
   ['shell.auth.startFailed', 'Não foi possível iniciar a autenticação.'],
-  ['shell.recentItems.kind.device', 'Equipamento'],
 ];
 const sources = ['app-sidebar.tsx', 'global-search.tsx', 'topbar-state.ts', 'use-topbar-state.ts', 'user-menu.tsx', 'site-switcher.tsx'].map((file) => readFileSync(join(__dirname, file), 'utf8'));
 const withoutComments = (source: string) => source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
