@@ -2,8 +2,9 @@ import type { OperationalAlert, OperationalAlertPage } from '@/features/operatio
 import type { AssetFile } from '@/features/infrastructure/types';
 import type { TopologyNode } from './types';
 
-const severityRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, WARNING: 2, MEDIUM: 3, LOW: 4, INFO: 5 };
-const severityColors: Record<string, string> = { CRITICAL: '#b91c1c', HIGH: '#ea580c', WARNING: '#a16207', MEDIUM: '#a16207', LOW: '#1d4ed8', INFO: '#1d4ed8' };
+/** The API's alert severities; an unknown one ranks last and is drawn in neutral grey. */
+const severityRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, WARNING: 2, INFO: 3 };
+const severityColors: Record<string, string> = { CRITICAL: '#b91c1c', HIGH: '#ea580c', WARNING: '#a16207', INFO: '#1d4ed8' };
 
 export const topologySeverityColor = (severity: string) => severityColors[severity] ?? '#475569';
 /** Front image first; the rear image keeps the node recognisable until a front image is uploaded. */

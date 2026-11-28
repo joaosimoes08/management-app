@@ -254,7 +254,7 @@ export const messages = {
   'topology.filters.severity.critical': 'Crítico',
   'topology.filters.severity.high': 'Alto',
   'topology.filters.severity.warning': 'Aviso / médio',
-  'topology.filters.severity.low': 'Baixo / informativo',
+  'topology.filters.severity.info': 'Informativo',
   'topology.filters.noLocation': 'Sem localização',
   'topology.impactPanel.reason.origin': 'Origem',
   'topology.impactPanel.reason.rack': 'No bastidor',

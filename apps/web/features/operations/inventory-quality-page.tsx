@@ -66,7 +66,7 @@ export function InventoryQualityPage() {
   const loadError = pages.error instanceof Error ? pages.error.message : '';
 
   const columns: DataTableColumn<InventoryFinding>[] = [
-    { id: 'severity', header: tx('operations.alerts.field.severity'), sortValue: (row) => severityRank[row.severity], cell: (row) => <span className={`status-pill ${row.severity === 'CRITICAL' || row.severity === 'HIGH' ? 'orange' : 'blue'}`}>{severityLabel(row.severity, tx)}</span> },
+    { id: 'severity', header: tx('operations.alerts.field.severity'), sortValue: (row) => severityRank[row.severity] ?? 9, cell: (row) => <span className={`status-pill ${row.severity === 'CRITICAL' || row.severity === 'HIGH' ? 'orange' : 'blue'}`}>{severityLabel(row.severity, tx)}</span> },
     { id: 'title', header: tx('operations.quality.finding'), sortValue: (row) => row.title, cell: (row) => <span><strong>{localizeServerText(tx, row.title)}</strong><small>{localizeServerText(tx, row.detail)}</small>{row.suggestedCorrection && <small>{tx('operations.quality.suggestedCorrection', undefined, { correction: localizeServerText(tx, row.suggestedCorrection) })}</small>}</span> },
     { id: 'rule', header: tx('operations.quality.rule'), sortValue: (row) => ruleLabel(row.rule, tx), cell: (row) => ruleLabel(row.rule, tx) },
     { id: 'status', header: tx('operations.alerts.field.status'), sortValue: (row) => findingStatuses.indexOf(row.status), cell: (row) => <span>{statusLabel(row.status, tx)}{row.status === 'SNOOZED' && row.snoozedUntil && <small>{tx('operations.alerts.until', undefined, { date: shortDateTime(row.snoozedUntil) })}</small>}</span> },

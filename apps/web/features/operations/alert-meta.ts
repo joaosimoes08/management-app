@@ -4,22 +4,24 @@
  * match them with rules and logs.
  */
 import { entityHref } from '@/lib/routes';
+import type { AlertSeverity } from './api';
 
-export const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'WARNING', 'INFO'] as const;
+/** Every severity the API sends (OperationalAlertSeverity), most severe first. */
+export const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'WARNING', 'INFO'] as const satisfies readonly AlertSeverity[];
 
 /** t() from useUiText(): the active language inside the provider, Portuguese outside it. */
 export type Translate = (key: string, fallback?: string, params?: Record<string, string | number>) => string;
 
 export const ALERT_STATUSES = ['OPEN', 'ACKNOWLEDGED', 'SNOOZED', 'RESOLVED'] as const;
-const KNOWN_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'WARNING', 'LOW', 'INFO'];
 const has = (values: readonly string[], value: string) => values.includes(value);
 
 /** Status label; unknown statuses show their code. */
 export const alertStatusLabel = (status: string, t: Translate) => (has(ALERT_STATUSES, status) ? t(`operations.alerts.status.${status}`) : status);
 
+/** Severity label; a severity the API does not send (an old or future code) shows its code. */
 export const severityName = (severity: string, t: Translate) => {
   const key = severity.toUpperCase();
-  return has(KNOWN_SEVERITIES, key) ? t(`operations.severity.${key}`) : severity;
+  return has(SEVERITY_ORDER, key) ? t(`operations.severity.${key}`) : severity;
 };
 
 /** What each severity means for the operator, in one line; undefined for other severities. */
