@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@simoes/database';
 import { SNMP_JOB_NAMES } from '@simoes/snmp-core';
 import { createSnmpSession, get, pollLldp, pollStandard, withDeadline } from './client';
@@ -184,21 +185,45 @@ export class PollProcessor {
    * proposal exists. A fallback row is slightly less trusted than LLDP (confidence 5 points lower).
    */
   private async storeLldpObservations(deviceId: string, snapshotId: string, siteId: string | null, entries: ObservedNeighbor[], interfaces: any[]) {
-    for (const entry of entries) {
+    if (!entries.length) return;
+    // Batched: a fixed number of queries per poll, whatever the neighbour count (was about 5 per entry).
+    const addresses = siteId ? [...new Set(entries.map((entry) => entry.managementAddress).filter((value): value is string => Boolean(value)))] : [];
+    const devicesByIp = new Map<string, string[]>();
+    if (addresses.length) {
+      const devices = await this.prisma.device.findMany({ where: { siteId: siteId!, managementIp: { in: addresses } }, select: { id: true, managementIp: true } });
+      for (const device of devices) if (device.managementIp) devicesByIp.set(device.managementIp, [...(devicesByIp.get(device.managementIp) ?? []), device.id]);
+    }
+    const observedAt = new Date();
+    const rows = entries.map((entry) => {
       const penalty = entry.protocol === 'LLDP' ? 0 : 5;
       const localPortDescription = interfaces.find((item) => item.name === entry.localPortId || item.portKey === entry.localPortId)?.name ?? null;
-      const matches = entry.managementAddress && siteId ? await this.prisma.device.findMany({ where: { siteId, managementIp: entry.managementAddress }, select: { id: true } }) : [];
-      const resolvedDeviceId = matches.length === 1 ? matches[0].id : null;
-      const observedAt = new Date();
-      const observation = await this.prisma.lldpObservation.create({ data: { deviceId, snapshotId, protocol: entry.protocol, observedAt, confidence: (resolvedDeviceId ? 95 : entry.managementAddress ? 50 : 25) - penalty, localPortNumber: entry.localPortNumber, localPortId: entry.localPortId ?? null, localPortDescription, remoteChassisIdSubtype: entry.chassisSubtype ?? null, remoteChassisId: entry.chassisId ?? null, remotePortIdSubtype: entry.portSubtype ?? null, remotePortId: entry.portId ?? null, remotePortDescription: entry.portDescription ?? null, remoteSystemName: entry.systemName ?? null, managementAddress: entry.managementAddress ?? null, resolvedDeviceId, rawIdentifiers: entry.rawIdentifiers as Prisma.InputJsonValue } });
-      if (!resolvedDeviceId || !siteId || !localPortDescription || !entry.portId) continue;
-      const remotePorts = await this.prisma.deviceInterface.findMany({ where: { deviceId: resolvedDeviceId, OR: [{ name: entry.portId }, { portKey: entry.portId }] }, select: { id: true } });
-      const localPorts = await this.prisma.deviceInterface.findMany({ where: { deviceId, OR: [{ name: localPortDescription }, { portKey: entry.localPortId ?? '' }] }, select: { id: true } });
+      const matches = entry.managementAddress && siteId ? devicesByIp.get(entry.managementAddress) ?? [] : [];
+      const resolvedDeviceId = matches.length === 1 ? matches[0] : null;
+      const id = randomUUID();
+      const data = { id, deviceId, snapshotId, protocol: entry.protocol, observedAt, confidence: (resolvedDeviceId ? 95 : entry.managementAddress ? 50 : 25) - penalty, localPortNumber: entry.localPortNumber, localPortId: entry.localPortId ?? null, localPortDescription, remoteChassisIdSubtype: entry.chassisSubtype ?? null, remoteChassisId: entry.chassisId ?? null, remotePortIdSubtype: entry.portSubtype ?? null, remotePortId: entry.portId ?? null, remotePortDescription: entry.portDescription ?? null, remoteSystemName: entry.systemName ?? null, managementAddress: entry.managementAddress ?? null, resolvedDeviceId, rawIdentifiers: entry.rawIdentifiers as Prisma.InputJsonValue };
+      return { entry, penalty, localPortDescription, resolvedDeviceId, data };
+    });
+    await this.prisma.lldpObservation.createMany({ data: rows.map((row) => row.data) });
+
+    const linkable = rows.filter((row) => row.resolvedDeviceId && siteId && row.localPortDescription && row.entry.portId);
+    if (!linkable.length) return;
+    const remoteIds = [...new Set(linkable.map((row) => row.resolvedDeviceId!))];
+    const [ports, connections] = await Promise.all([
+      this.prisma.deviceInterface.findMany({ where: { deviceId: { in: [deviceId, ...remoteIds] } }, select: { id: true, deviceId: true, name: true, portKey: true } }),
+      this.prisma.deviceConnection.findMany({ where: { siteId: siteId!, OR: [{ sourceDeviceId: deviceId, targetDeviceId: { in: remoteIds } }, { sourceDeviceId: { in: remoteIds }, targetDeviceId: deviceId }] }, select: { id: true, sourceDeviceId: true, targetDeviceId: true, sourceInterfaceId: true, targetInterfaceId: true, label: true, type: true } }),
+    ]);
+    const proposals: any[] = [];
+    const queued = new Set<string>();
+    for (const { entry, penalty, localPortDescription, data } of linkable) {
+      const resolvedDeviceId = data.resolvedDeviceId!;
+      // Same matching as the former per-entry queries: exact name or portKey on each side.
+      const remotePorts = ports.filter((port) => port.deviceId === resolvedDeviceId && (port.name === entry.portId || port.portKey === entry.portId));
+      const localPorts = ports.filter((port) => port.deviceId === deviceId && (port.name === localPortDescription || port.portKey === (entry.localPortId ?? '')));
       if (remotePorts.length !== 1 || localPorts.length !== 1 || remotePorts[0].id === localPorts[0].id) continue;
       const [sourceDeviceId, targetDeviceId] = [deviceId, resolvedDeviceId].sort();
       const sourceInterfaceId = sourceDeviceId === deviceId ? localPorts[0].id : remotePorts[0].id;
       const targetInterfaceId = targetDeviceId === resolvedDeviceId ? remotePorts[0].id : localPorts[0].id;
-      const betweenEndpoints = await this.prisma.deviceConnection.findMany({ where: { siteId, OR: [{ sourceDeviceId, targetDeviceId }, { sourceDeviceId: targetDeviceId, targetDeviceId: sourceDeviceId }] }, select: { id: true, sourceDeviceId: true, targetDeviceId: true, sourceInterfaceId: true, targetInterfaceId: true, label: true, type: true } });
+      const betweenEndpoints = connections.filter((item) => (item.sourceDeviceId === sourceDeviceId && item.targetDeviceId === targetDeviceId) || (item.sourceDeviceId === targetDeviceId && item.targetDeviceId === sourceDeviceId));
       if (betweenEndpoints.length > 1) continue;
       const existing = betweenEndpoints[0];
       const reversed = Boolean(existing && existing.sourceDeviceId === targetDeviceId);
@@ -209,8 +234,12 @@ export class PollProcessor {
       if (existing && existing.sourceInterfaceId === desiredSourceInterfaceId && existing.targetInterfaceId === desiredTargetInterfaceId) continue;
       const action = existing ? 'CONNECTION_UPDATE' : 'CONNECTION_ADD';
       const proposalKey = `${action}:${desiredSourceDeviceId}:${desiredSourceInterfaceId}:${desiredTargetDeviceId}:${desiredTargetInterfaceId}`;
-      await this.createPendingProposals([{ deviceId, snapshotId, action, proposalKey, connectionId: existing?.id, confidence: 95 - penalty, context: { observationId: observation.id, siteId, protocol: entry.protocol }, beforeValues: existing ? { sourceInterfaceId: existing.sourceInterfaceId, targetInterfaceId: existing.targetInterfaceId, label: existing.label, type: existing.type } : undefined, observedValues: { siteId, sourceDeviceId: desiredSourceDeviceId, targetDeviceId: desiredTargetDeviceId, sourceInterfaceId: desiredSourceInterfaceId, targetInterfaceId: desiredTargetInterfaceId, type: existing?.type ?? 'PHYSICAL', label: existing?.label ?? (entry.portDescription ?? null) } }]);
+      // One poll can see the same link twice (LLDP and CDP on one port): the first entry wins, as before.
+      if (queued.has(`${action}:${proposalKey}`)) continue;
+      queued.add(`${action}:${proposalKey}`);
+      proposals.push({ deviceId, snapshotId, action, proposalKey, connectionId: existing?.id, confidence: 95 - penalty, context: { observationId: data.id, siteId, protocol: entry.protocol }, beforeValues: existing ? { sourceInterfaceId: existing.sourceInterfaceId, targetInterfaceId: existing.targetInterfaceId, label: existing.label, type: existing.type } : undefined, observedValues: { siteId, sourceDeviceId: desiredSourceDeviceId, targetDeviceId: desiredTargetDeviceId, sourceInterfaceId: desiredSourceInterfaceId, targetInterfaceId: desiredTargetInterfaceId, type: existing?.type ?? 'PHYSICAL', label: existing?.label ?? (entry.portDescription ?? null) } });
     }
+    if (proposals.length) await this.createPendingProposals(proposals);
   }
 
   private async createTopologyProposals(deviceId: string, snapshotId: string, observed: Awaited<ReturnType<typeof pollStandard>>['interfaces'], documented: any[], siteId: string | null) {
