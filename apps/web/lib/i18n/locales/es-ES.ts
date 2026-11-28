@@ -1270,8 +1270,6 @@ export const messages: LocaleBundle['messages'] = {
   "help.notFoundBody": "Este artículo todavía no está disponible.",
   "bookstack.notConfigured": "BookStack no configurado",
   "bookstack.searchRunbooks": "Buscar runbooks",
-  "recentItems.title": "Vistos recientemente",
-  "recentItems.label": "Registros vistos recientemente",
   "portal.appCount.one": "{count} aplicación",
   "portal.appCount.other": "{count} aplicaciones",
   "portal.checkAll.progress": "{done} de {total} comprobadas",

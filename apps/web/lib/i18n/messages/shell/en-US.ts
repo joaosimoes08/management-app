@@ -62,5 +62,4 @@ export const messages: Record<string, string> = {
   'shell.auth.keycloakUnreachable': 'Could not reach Keycloak.',
   'shell.auth.setupCheckFailed': 'Could not validate the initial setup.',
   'shell.auth.startFailed': 'Could not start authentication.',
-  'shell.recentItems.kind.device': 'Equipment',
 } satisfies Record<ShellMessageKey, string>;

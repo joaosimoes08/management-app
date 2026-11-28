@@ -1634,12 +1634,6 @@ html:not([lang='pt-PT']) .environment-trigger.operational::after { content:'· S
 @media (max-width:780px) {
   .app-shell .topbar .environment-trigger.operational::after { content:none; }
 }
-.recent-items { margin:0 0 12px; padding:12px 14px; border:1px solid var(--line); border-radius:11px; background:var(--t-panel,#fff); }
-.recent-items h2 { margin:0 0 8px; color:var(--t-text-2,#666269); font-size:10px; font-weight:600; }
-.recent-items ul { display:flex; flex-wrap:wrap; gap:7px; margin:0; padding:0; list-style:none; }
-.recent-items a { display:grid; gap:3px; max-width:220px; padding:7px 9px; color:var(--t-text,#252126); border:1px solid var(--line); border-radius:8px; text-decoration:none; }
-.recent-items a:hover { background:var(--t-panel-2,#f7f6f6); }.recent-items a:focus-visible { outline:3px solid var(--t-focus,#637ff0); outline-offset:2px; }
-.recent-items small { color:var(--muted); font-size:8px; }.recent-items span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; }
 .snmp-form-grid label small { color:var(--muted); font-size:9px; line-height:1.45; }
 .lifecycle-workspace { min-width:0; padding:16px; border:1px solid var(--line); border-radius:14px; background:var(--t-panel,#fff); }
 .lifecycle-controls,.lifecycle-controls > div,.lifecycle-list-row,.lifecycle-dialog header,.lifecycle-dialog footer { display:flex; align-items:center; justify-content:space-between; gap:10px; }

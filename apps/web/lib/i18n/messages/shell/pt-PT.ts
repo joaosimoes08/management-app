@@ -60,7 +60,6 @@ export const messages = {
   'shell.auth.keycloakUnreachable': 'Não foi possível contactar o Keycloak.',
   'shell.auth.setupCheckFailed': 'Não foi possível validar o setup inicial.',
   'shell.auth.startFailed': 'Não foi possível iniciar a autenticação.',
-  'shell.recentItems.kind.device': 'Equipamento',
 } as const satisfies Record<string, string>;
 
 export type ShellMessageKey = keyof typeof messages;
