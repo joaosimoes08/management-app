@@ -2,6 +2,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useContext } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext, AuthProvider } from './auth-provider';
+import { registerSessionCache } from './session-caches';
 
 type Deferred<T> = { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void };
 function deferred<T>(): Deferred<T> {
@@ -119,5 +120,44 @@ describe('AuthProvider sign-in', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.apiFetch).not.toHaveBeenCalled();
     expect(mocks.instance.loadUserProfile).not.toHaveBeenCalled();
+  });
+});
+
+describe('AuthProvider clears per-user caches', () => {
+  function LogoutProbe() {
+    const auth = useContext(AuthContext)!;
+    return <button type="button" onClick={() => void auth.logout()}>{auth.user?.username ?? 'none'}</button>;
+  }
+
+  it('clears them on sign-out and on a Keycloak logout', async () => {
+    const clear = vi.fn();
+    const unregister = registerSessionCache(clear);
+    try {
+      render(<AuthProvider><LogoutProbe /></AuthProvider>);
+      await screen.findByRole('button', { name: 'api-user' });
+      expect(clear).not.toHaveBeenCalled();
+
+      screen.getByRole('button').click();
+      await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
+
+      (mocks.instance.onAuthLogout as () => void)();
+      await screen.findByRole('button', { name: 'none' });
+      // onAuthLogout clears once itself; the user going to null clears once more.
+      await waitFor(() => expect(clear).toHaveBeenCalledTimes(3));
+    } finally { unregister(); }
+  });
+
+  it('clears them when a token refresh brings back a different user', async () => {
+    const clear = vi.fn();
+    const unregister = registerSessionCache(clear);
+    try {
+      render(<AuthProvider><LogoutProbe /></AuthProvider>);
+      await screen.findByRole('button', { name: 'api-user' });
+      identity.mockResolvedValue(apiUser('other-user'));
+      mocks.instance.updateToken.mockResolvedValue(true);
+      (mocks.instance.onTokenExpired as () => void)();
+      await screen.findByRole('button', { name: 'other-user' });
+      expect(clear).toHaveBeenCalledTimes(1);
+    } finally { unregister(); }
   });
 });
