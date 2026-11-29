@@ -195,6 +195,23 @@ test('refuses loopback, link-local and unspecified SMTP hosts by literal and aft
   assert.equal(factoryCalls, 0, 'no connection is attempted to a blocked address');
 });
 
+test('refuses IPv6 forms that embed or translate to a blocked IPv4, and other blocked IPv6 ranges, as SMTP hosts', async () => {
+  const embedded = [
+    '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::7f00:1', '::127.0.0.1', '::ffff:0:a9fe:a9fe', '::ffff:7f00:1',
+    '64:ff9b::7f00:1', '64:ff9b::127.0.0.1', '64:ff9b::a9fe:a9fe', '2002:7f00:1::', '2002:a9fe:a9fe::1', '2002:0:0::',
+    '[::ffff:127.0.0.1]', 'fe80::1%en0',
+  ];
+  const otherIpv6 = ['100::1', '64:ff9b:1::1', 'ff02::1'];
+  for (const address of [...embedded, ...otherIpv6]) assert.ok(isBlockedAddress(address), address);
+  // The same forms around a private relay stay allowed, like the plain IPv4.
+  for (const address of ['::ffff:10.0.0.25', '64:ff9b::a00:19', '2002:a00:19::', '2001:db8::25']) assert.equal(isBlockedAddress(address), false, address);
+  const code = (fn: () => unknown) => { try { fn(); } catch (error) { return (error as DeliveryError).code; } return 'OK'; };
+  for (const host of ['::ffff:0:127.0.0.1', '::7f00:1', '64:ff9b::7f00:1', '2002:7f00:1::', '100::1']) assert.equal(code(() => validateSmtpSettings({ ...SMTP, host }, true)), 'SMTP_HOST_NOT_ALLOWED', host);
+  for (const answer of [['64:ff9b::7f00:1'], ['10.0.0.25', '2002:a9fe:a9fe::'], ['::ffff:0:a9fe:a9fe']]) {
+    await assert.rejects(resolveSmtpHost('smtp.example.pt', async () => answer), (error: unknown) => (error as DeliveryError).code === 'SMTP_HOST_NOT_ALLOWED', answer.join());
+  }
+});
+
 test('group e-mail puts the recipients in Bcc so they never see each other', async () => {
   let mail: any;
   await new EmailSender(() => ({ sendMail: async (m) => { mail = m; return {}; } }), async () => ['10.0.0.25'])

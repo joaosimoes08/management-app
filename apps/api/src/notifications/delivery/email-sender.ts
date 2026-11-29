@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP, isIPv6 } from 'node:net';
+import { BlockList, isIP } from 'node:net';
 import { createTransport } from 'nodemailer';
+import { embeddedIpv4 } from '../../application-links/link-probe';
 import { DeliveryChannelSender, DeliveryDestination, DeliveryError, DeliveryMessage, SmtpSecurity, SmtpSettings } from './channel';
 
 const TIMEOUT_MS = 10_000;
@@ -13,16 +14,21 @@ const EMAIL_PATTERN = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-
 const HOST_PATTERN = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 
 /**
- * Addresses the SMTP host may never be: loopback, link-local (incl. the 169.254.169.254 metadata service) and
- * unspecified, also in IPv4-mapped IPv6 form. Private RFC 1918 ranges stay allowed: on-prem relays are normal.
+ * Addresses the SMTP host may never be: unspecified, loopback, link-local (incl. the 169.254.169.254 metadata service),
+ * multicast, reserved, discard-only (100::/64) and the local-use NAT64 prefix (64:ff9b:1::/48). IPv6 forms that embed
+ * an IPv4 (compatible ::/96, mapped ::ffff:0:0/96, translated ::ffff:0:0:0/96, NAT64 64:ff9b::/96, 6to4 2002::/16) are
+ * decoded with the shared `embeddedIpv4` and checked as that IPv4. Private RFC 1918 and ULA ranges stay allowed:
+ * on-prem relays are normal.
  */
 const BLOCKED = new BlockList();
-BLOCKED.addSubnet('127.0.0.0', 8); BLOCKED.addSubnet('0.0.0.0', 8); BLOCKED.addSubnet('169.254.0.0', 16);
-BLOCKED.addAddress('::', 'ipv6'); BLOCKED.addAddress('::1', 'ipv6'); BLOCKED.addSubnet('fe80::', 10, 'ipv6');
+for (const [address, prefix] of [['0.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]] as const) BLOCKED.addSubnet(address, prefix, 'ipv4');
+for (const [address, prefix] of [['::', 128], ['::1', 128], ['100::', 64], ['64:ff9b:1::', 48], ['fe80::', 10], ['ff00::', 8]] as const) BLOCKED.addSubnet(address, prefix, 'ipv6');
 
 export function isBlockedAddress(address: string) {
-  const family = isIP(address);
-  return !family || BLOCKED.check(address, isIPv6(address) ? 'ipv6' : 'ipv4');
+  const bare = address.replace(/^\[|\]$/g, '').split('%')[0];
+  const value = embeddedIpv4(bare) ?? bare;
+  const family = isIP(value);
+  return !family || BLOCKED.check(value, family === 4 ? 'ipv4' : 'ipv6');
 }
 
 const isLocalName = (host: string) => host === 'localhost' || host.endsWith('.localhost') || host === 'localhost.localdomain';
