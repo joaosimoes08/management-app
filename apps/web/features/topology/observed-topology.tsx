@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type Dispatch, type ReactNod
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Check, Clock3, RefreshCw, RotateCcw } from 'lucide-react';
 import { listAllDevices } from '@/features/infrastructure/api';
+import { isSnmpNetworkDevice } from '@/features/snmp/health/health-api';
 import { useAuth } from '@/lib/auth';
 import { useSiteContext } from '@/lib/site-context';
 import { topologyDevicesKey } from './api';
@@ -41,7 +42,8 @@ export function ObservedTopology({ onToolbarChange }: { onToolbarChange: Dispatc
   const [deviceId, setDeviceId] = useState('');
   const [error, setError] = useState('');
   const devices = useQuery({ queryKey: topologyDevicesKey(siteId), queryFn: () => listAllDevices(siteId, ''), enabled: Boolean(siteId) });
-  const deviceItems = useMemo(() => devices.data?.items ?? [], [devices.data?.items]);
+  // Only network devices have SNMP observations: the API answers 400 for a server or PDU, so none is listed or auto-selected.
+  const deviceItems = useMemo(() => (devices.data?.items ?? []).filter((item) => isSnmpNetworkDevice(item.type)), [devices.data?.items]);
   const selectedDeviceId = deviceId || deviceItems[0]?.id || '';
   const selectedDevice = deviceItems.find((item) => item.id === selectedDeviceId);
   const overview = useQuery({ queryKey: ['topology', 'observed', 'snapshot', selectedDeviceId], queryFn: () => getSnmpDeviceOverview(selectedDeviceId), enabled: Boolean(selectedDeviceId) });
