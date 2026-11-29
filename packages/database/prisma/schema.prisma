@@ -658,6 +658,8 @@ model Device {
   updatedAt                 DateTime                   @updatedAt
 
   @@unique([siteId, managementIp])
+  /// Trap receiver and trap-alert lookups by source address without a site.
+  @@index([managementIp])
   @@index([type, status])
   @@index([siteId])
   @@index([rackId])

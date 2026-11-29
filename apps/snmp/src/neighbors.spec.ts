@@ -69,9 +69,9 @@ describe('SNMP Phase 2 step 11: CDP rows feed the reviewed topology proposal flo
     const pendingKeys = new Set<string>();
     const processor = Object.create(PollProcessor.prototype) as any;
     processor.prisma = {
-      device: { findMany: async () => [{ id: 'dev-b' }] },
-      lldpObservation: { create: async ({ data }: any) => { observations.push(data); return { id: `obs-${observations.length}` }; } },
-      deviceInterface: { findMany: async ({ where }: any) => (where.deviceId === 'dev-b' ? [{ id: 'if-b' }] : [{ id: 'if-a' }]) },
+      device: { findMany: async () => [{ id: 'dev-b', managementIp: '10.0.0.1' }] },
+      lldpObservation: { createMany: async ({ data }: any) => { observations.push(...data); return { count: data.length }; } },
+      deviceInterface: { findMany: async () => [{ id: 'if-a', deviceId: 'dev-a', name: 'Te1/1/1', portKey: null }, { id: 'if-b', deviceId: 'dev-b', name: 'Te1/0/1', portKey: null }] },
       deviceConnection: { findMany: async () => [] },
       $transaction: async (work: any) => work({ topologyProposal: {
         findMany: async () => [...pendingKeys].map((key) => { const [deviceId, action, ...rest] = key.split('|'); return { deviceId, action, proposalKey: rest.join('|') }; }),
