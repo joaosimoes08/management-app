@@ -39,8 +39,12 @@ const isEscalation = (event: OperationEvent) => {
   if (!data || !isKnownSeverity(data.previousSeverity) || !isKnownSeverity(data.severity) || !isPopupSeverity(data.severity.toUpperCase())) return false;
   return rankOf(data.severity) < rankOf(data.previousSeverity);
 };
-/** Only the occurrence count went up (`alert.updated` with change `repeated`); the event does not carry the count. */
-const isRepeat = (event: OperationEvent) => (event.data as { change?: unknown } | null)?.change === 'repeated';
+/**
+ * Whether an `alert.updated` is worth re-reading for an open toast. The API does not only send change `repeated` for a
+ * new occurrence: a trap repeat goes out as change `updated` with no previousSeverity (seen live on #253), and the
+ * event never carries the count. So every update but `resolved` re-reads, and sync takes ×N from occurrenceCount.
+ */
+const isOpenToastUpdate = (event: OperationEvent) => (event.data as { change?: unknown } | null)?.change !== 'resolved';
 
 /** Why an alert is read: a new alert (the pop-up rules apply), an escalation, or a repeat of an open toast. */
 type Reason = 'new' | 'escalation' | 'repeat';
@@ -100,13 +104,14 @@ export function useAlertPopups(topbarState: TopbarState) {
   /**
    * Brings an open toast in line with the alert: a higher severity upgrades it (never lowered), and ×N is set to the
    * alert's real occurrence count from this read, so it always equals the dashboard. An escalation is a state change:
-   * it never adds a +1 of its own on top of that count.
+   * it never adds a +1 of its own on top of that count. Only an OPEN alert is raised: an acknowledged or resolved one
+   * keeps its toast's level and only gets its count.
    */
   const sync = useCallback((shown: Shown, alert: AlertDetail, severity: string) => {
     const { ui: tx, toast: toasts } = latest.current;
     if (!toasts) return;
     const current = shown.input.severity ?? 'WARNING';
-    const raised = isPopupSeverity(severity) && severityRank[severity] < severityRank[current];
+    const raised = alert.status === 'OPEN' && isPopupSeverity(severity) && severityRank[severity] < severityRank[current];
     const input: ToastInput = raised
       ? { ...shown.input, severity, severityLabel: severityName(severity, tx), operation: localizeServerText(tx, alert.title), ...(alert.detail ? { message: localizeServerText(tx, alert.detail) } : {}) }
       : shown.input;
@@ -156,7 +161,8 @@ export function useAlertPopups(topbarState: TopbarState) {
     if (isEscalation(event)) { read(alertId, 'escalation'); return; }
     const shown = decided.current.get(alertId);
     const open = Boolean(shown && latest.current.toast.isOpen(shown.toastId));
-    if (event.event === 'alert.updated') { if (open && isRepeat(event)) read(alertId, 'repeat'); return; }
+    // A resolved alert's open toast is left as it is, to run out on its own timer (or until closed, when sticky).
+    if (event.event === 'alert.updated') { if (open && isOpenToastUpdate(event)) read(alertId, 'repeat'); return; }
     if (open) { read(alertId, 'repeat'); return; }
     // Decided already (toast closed or no pop-up), or a read for it is still on its way.
     if (decided.current.has(alertId) || inFlight.current.has(alertId)) return;

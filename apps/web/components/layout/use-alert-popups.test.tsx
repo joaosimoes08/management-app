@@ -130,6 +130,61 @@ describe('useAlertPopups', () => {
     expect(mocks.getAlert).toHaveBeenCalledTimes(3);
   });
 
+  it('updates ×N on a trap repeat sent as change "updated", the exact payload captured from the #253 API', async () => {
+    const id = '0bb55f69-a85e-4654-a272-fa7ee5bd98e3';
+    const trap = { source: 'SNMP_TRAP' as const, severity: 'HIGH' as const, title: 'Trap SNMP QA_TEST' };
+    alerts.set(id, alert(id, { ...trap, occurrenceCount: 1 }));
+    renderPopups();
+    // Captured 2026-11-29 from /api/v1/operations/events on the QA API (:3101), two HIGH traps 20 s apart, one group.
+    await act(async () => { mocks.onEvent?.({ event: 'alert.upserted', data: { type: 'alert.upserted', change: 'opened', alertId: id, siteId: 'e8baa8b5-fc28-4346-802d-972a3f1fee25', source: 'SNMP_TRAP', severity: 'HIGH', status: 'OPEN', title: 'Trap SNMP QA_TEST', href: '/infraestrutura/equipamentos/37987c28-e763-4ce2-a60f-d7242313eacf?siteId=e8baa8b5-fc28-4346-802d-972a3f1fee25', occurredAt: '2026-11-29T03:52:27.017Z' } }); await Promise.resolve(); await Promise.resolve(); });
+    expect(cards()).toHaveLength(1);
+    expect(repeatCount()).toBeNull();
+    alerts.set(id, alert(id, { ...trap, occurrenceCount: 2 }));
+    await act(async () => { mocks.onEvent?.({ event: 'alert.updated', data: { type: 'alert.updated', change: 'updated', alertId: id, siteId: 'e8baa8b5-fc28-4346-802d-972a3f1fee25', source: 'SNMP_TRAP', severity: 'HIGH', status: 'OPEN', title: 'Trap SNMP QA_TEST', href: '/infraestrutura/equipamentos/37987c28-e763-4ce2-a60f-d7242313eacf?siteId=e8baa8b5-fc28-4346-802d-972a3f1fee25', occurredAt: '2026-11-29T03:52:47.025Z' } }); await Promise.resolve(); await Promise.resolve(); });
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveAttribute('data-severity', 'HIGH');
+    expect(repeatCount()).toBe('×2');
+  });
+
+  it('restarts a HIGH toast\'s timer when a repeat raises ×N', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 1 }));
+    renderPopups();
+    await emit('alert.upserted', 'a1');
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 2 }));
+    await update('a1', 'HIGH');
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    expect(cards()).toHaveLength(1);
+    expect(repeatCount()).toBe('×2');
+  });
+
+  it('does not re-read an open toast for a resolved update, and leaves the toast as it is', async () => {
+    alerts.set('a1', alert('a1', { occurrenceCount: 1 }));
+    renderPopups();
+    await emit('alert.upserted', 'a1');
+    alerts.set('a1', alert('a1', { status: 'RESOLVED', occurrenceCount: 2 }));
+    await emit('alert.updated', 'a1', { change: 'resolved', status: 'RESOLVED', severity: 'CRITICAL' });
+    expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+    expect(cards()).toHaveLength(1);
+    expect(repeatCount()).toBeNull();
+  });
+
+  it('never raises an open toast for an alert that is no longer OPEN, but still takes its count', async () => {
+    alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 1 }));
+    renderPopups();
+    await emit('alert.upserted', 'a1');
+    // The read answers after the alert was resolved (or acknowledged) and its last state was CRITICAL.
+    for (const status of ['ACKNOWLEDGED', 'RESOLVED'] as const) {
+      alerts.set('a1', alert('a1', { status, severity: 'CRITICAL', occurrenceCount: 3 }));
+      await update('a1', 'CRITICAL', 'HIGH');
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'HIGH');
+      expect(cards()[0]).not.toHaveAttribute('data-sticky');
+      expect(repeatCount()).toBe('×3');
+    }
+  });
+
   it('drops a stale repeat read that answers after a newer one, so ×N never goes backwards', async () => {
     alerts.set('a1', alert('a1', { occurrenceCount: 1 }));
     renderPopups();
@@ -248,13 +303,14 @@ describe('useAlertPopups', () => {
       expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
     });
 
-    it('does nothing new for an alert.updated at the same severity', async () => {
+    it('keeps one toast at its level for an alert.updated at the same severity, re-reading only its count', async () => {
       alerts.set('a1', alert('a1', { severity: 'HIGH' }));
       renderPopups();
       await emit('alert.upserted', 'a1');
       await update('a1', 'HIGH');
-      expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+      expect(mocks.getAlert).toHaveBeenCalledTimes(2);
       expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'HIGH');
       expect(cards()[0].querySelector('.toast-repeat')).toBeNull();
     });
 
