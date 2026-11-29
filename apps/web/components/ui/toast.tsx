@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { AlertOctagon, AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useUiText } from '@/components/ui/use-ui-text';
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error' | 'alert';
@@ -38,6 +38,12 @@ type ToastContextValue = {
   success: (operation: string, message: string, duration?: number) => number;
   warning: (operation: string, message: string, duration?: number) => number;
   error: (operation: string, message: string, duration?: number) => number;
+  /**
+   * Replaces an open toast's content in place without counting a repeat (an escalation is a state change, not a
+   * second occurrence). `count` sets ×N to a known value, such as an alert's real occurrence count. Nothing changes
+   * when the content and count are the same. Returns false when the toast is no longer open.
+   */
+  update: (id: number, input: Partial<Omit<ToastInput, 'dedupeKey'>>, options?: { count?: number }) => boolean;
   dismiss: (id: number) => void;
   /** Whether the toast with this id is still on screen (or folded under "+N more"). */
   isOpen: (id: number) => boolean;
@@ -59,6 +65,12 @@ function durationFor(input: ToastInput): number | 'sticky' {
 
 /** Errors and alerts interrupt a screen reader; everything else waits its turn. */
 const isAssertive = (toast: Toast) => toast.kind === 'error' || toast.kind === 'alert';
+const CONTENT_FIELDS = ['kind', 'operation', 'message', 'severity', 'severityLabel', 'meta'] as const;
+
+/** An open dialog, modal or popover takes Escape first. */
+const DIALOG_SELECTOR = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+/** Escape in a field belongs to the field (clearing it, closing a native picker). */
+const isEditable = (target: EventTarget | Element | null) => target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
 
 type Timer = { remaining: number; startedAt: number; handle?: number };
 
@@ -133,15 +145,38 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     arm(id, duration);
     return id;
   }, [arm, commit]);
+  const update = useCallback((id: number, input: Partial<Omit<ToastInput, 'dedupeKey'>>, options: { count?: number } = {}) => {
+    const existing = toastsRef.current.find((toast) => toast.id === id);
+    if (!existing) return false;
+    const merged = { ...existing, ...input };
+    const duration = durationFor(merged);
+    const count = options.count !== undefined && Number.isFinite(options.count) ? Math.max(1, Math.floor(options.count)) : existing.count;
+    const same = count === existing.count && duration === existing.duration && CONTENT_FIELDS.every((field) => merged[field] === existing[field]);
+    if (same) return true;
+    commit(toastsRef.current.map((toast) => toast.id === id ? { ...merged, duration, count, version: existing.version + 1 } : toast));
+    arm(id, duration);
+    return true;
+  }, [arm, commit]);
   const make = useCallback((kind: Exclude<ToastKind, 'alert'>) => (operation: string, message: string, duration?: number) => notify({ kind, operation, message, duration }), [notify]);
   const isOpen = useCallback((id: number) => toastsRef.current.some((toast) => toast.id === id), []);
-  const value = useMemo(() => ({ notify, info: make('info'), success: make('success'), warning: make('warning'), error: make('error'), dismiss, isOpen }), [dismiss, isOpen, make, notify]);
+  const value = useMemo(() => ({ notify, update, info: make('info'), success: make('success'), warning: make('warning'), error: make('error'), dismiss, isOpen }), [dismiss, isOpen, make, notify, update]);
 
-  const onKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.key !== 'Escape' || !toasts.length) return;
-    event.stopPropagation();
-    dismiss(toasts[0].id);
-  };
+  // Escape closes the newest toast from anywhere on the page, not only with focus in the stack, while toasts show.
+  // It yields to whoever handled it already, to an open dialog or popover (that closes first) and to form fields.
+  const visible = toasts.length > 0;
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (isEditable(event.target) || isEditable(document.activeElement) || document.querySelector(DIALOG_SELECTOR)) return;
+      const newest = toastsRef.current[0];
+      if (!newest) return;
+      event.preventDefault();
+      dismiss(newest.id);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [dismiss, visible]);
   const shown = expanded ? toasts : toasts.slice(0, MAX_VISIBLE_TOASTS);
   const more = toasts.length - shown.length;
   const kindLabel = (toast: Toast) => ui(`common.ui.toast.${toast.kind}`);
@@ -152,7 +187,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     {/* One polite and one assertive live region, always mounted, holding text only; the visible stack is not live. */}
     <div className="toast-sr-only" role="status" aria-live="polite">{toasts.filter((toast) => !isAssertive(toast)).map((toast) => <p key={`${toast.id}-${toast.version}`}>{announce(toast)}</p>)}</div>
     <div className="toast-sr-only" role="alert" aria-live="assertive">{toasts.filter(isAssertive).map((toast) => <p key={`${toast.id}-${toast.version}`}>{announce(toast)}</p>)}</div>
-    <section className="toast-region" aria-label={ui('ui.notifications')} hidden={!toasts.length} onKeyDown={onKeyDown}
+    <section className="toast-region" aria-label={ui('ui.notifications')} hidden={!toasts.length}
       onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}>
       {shown.map((toast) => {

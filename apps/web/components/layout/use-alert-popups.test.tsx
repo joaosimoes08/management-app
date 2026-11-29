@@ -25,6 +25,15 @@ const cards = () => [...document.querySelectorAll<HTMLElement>('.toast')];
 const emit = async (event: string, alertId?: string, extra: Record<string, unknown> = {}) => { await act(async () => { mocks.onEvent?.({ event, data: alertId ? { alertId, type: event, ...extra } : {} }); await Promise.resolve(); await Promise.resolve(); }); };
 /** An `alert.updated` as the API sends it (#253): previousSeverity only when the severity changed. */
 const update = (id: string, severity: string, previousSeverity?: string) => emit('alert.updated', id, { change: 'updated', status: 'OPEN', severity, ...(previousSeverity ? { previousSeverity } : {}) });
+/** A repeat as the API sends it: `alert.updated`, change `repeated`, no count and no previousSeverity. */
+const repeat = (id: string, severity = 'CRITICAL') => emit('alert.updated', id, { change: 'repeated', status: 'OPEN', severity });
+const repeatCount = () => cards()[0]?.querySelector('.toast-repeat')?.textContent ?? null;
+/** A read whose answer the test hands over later, to put two reads in flight at once. */
+function deferred() {
+  let resolve!: (value: AlertDetail) => void;
+  const promise = new Promise<AlertDetail>((done) => { resolve = done; });
+  return { promise, resolve: async (value: AlertDetail) => { await act(async () => { resolve(value); await promise; await Promise.resolve(); }); } };
+}
 
 beforeEach(() => {
   alerts.clear();
@@ -105,19 +114,59 @@ describe('useAlertPopups', () => {
     expect(cards()).toHaveLength(0);
   });
 
-  it('de-duplicates by alert id: a repeat folds into the open toast as ×N, and a closed one never returns', async () => {
-    alerts.set('a1', alert('a1'));
+  it('updates ×N on a live repeat (alert.updated, change repeated) to the alert\'s real occurrence count', async () => {
+    alerts.set('a1', alert('a1', { occurrenceCount: 1 }));
     renderPopups();
     await emit('alert.upserted', 'a1');
-    await emit('alert.upserted', 'a1');
-    await emit('alert.upserted', 'a1');
-    expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+    expect(repeatCount()).toBeNull();
+    alerts.set('a1', alert('a1', { occurrenceCount: 2 }));
+    await repeat('a1');
+    expect(repeatCount()).toBe('×2');
+    // The dashboard's case: the list shows 3 occurrences, and so does the open toast.
+    alerts.set('a1', alert('a1', { occurrenceCount: 3 }));
+    await repeat('a1');
     expect(cards()).toHaveLength(1);
-    expect(cards()[0].querySelector('.toast-repeat')).toHaveTextContent('×3');
+    expect(repeatCount()).toBe('×3');
+    expect(mocks.getAlert).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops a stale repeat read that answers after a newer one, so ×N never goes backwards', async () => {
+    alerts.set('a1', alert('a1', { occurrenceCount: 1 }));
+    renderPopups();
+    await emit('alert.upserted', 'a1');
+    const older = deferred(); const newer = deferred();
+    mocks.getAlert.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    await repeat('a1');
+    await repeat('a1');
+    await newer.resolve(alert('a1', { occurrenceCount: 3 }));
+    await older.resolve(alert('a1', { occurrenceCount: 2 }));
+    expect(repeatCount()).toBe('×3');
+  });
+
+  it('starts a new toast at the alert\'s occurrence count, and a closed one never returns', async () => {
+    alerts.set('a1', alert('a1', { occurrenceCount: 2 }));
+    renderPopups();
+    await emit('alert.upserted', 'a1');
+    expect(repeatCount()).toBe('×2');
     fireEvent.click(screen.getByRole('button', { name: 'Fechar notificação' }));
+    await repeat('a1');
     await emit('alert.upserted', 'a1');
     expect(cards()).toHaveLength(0);
     expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads a new alert once while that read is in flight, and tries again after a failed read', async () => {
+    const first = deferred();
+    mocks.getAlert.mockReturnValueOnce(Promise.reject(new Error('503'))).mockReturnValueOnce(first.promise);
+    renderPopups();
+    await emit('alert.upserted', 'a1');
+    expect(cards()).toHaveLength(0);
+    await emit('alert.upserted', 'a1');
+    await emit('alert.upserted', 'a1');
+    expect(mocks.getAlert).toHaveBeenCalledTimes(2);
+    await first.resolve(alert('a1'));
+    expect(cards()).toHaveLength(1);
+    expect(repeatCount()).toBeNull();
   });
 
   it('folds a storm into one summary toast past three new alerts in 5 s, keeping at most three visible', async () => {
@@ -178,6 +227,8 @@ describe('useAlertPopups', () => {
       expect(cards()).toHaveLength(1);
       expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
       expect(cards()[0]).toHaveAttribute('data-sticky');
+      // An escalation is a state change, not a repeat: no ×2.
+      expect(repeatCount()).toBeNull();
       // Past the HIGH timeout (30 s) it is still there.
       await act(async () => { vi.advanceTimersByTime(60_000); });
       expect(cards()).toHaveLength(1);
@@ -217,6 +268,94 @@ describe('useAlertPopups', () => {
       await update('a2', 'WARNING', 'HIGH');
       expect(mocks.getAlert).toHaveBeenCalledTimes(1);
       expect(cards()).toHaveLength(0);
+    });
+
+    it('keeps ×N as it was through an upgrade, and a later repeat brings it to the real count', async () => {
+      alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 2 }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      expect(repeatCount()).toBe('×2');
+      alerts.set('a1', alert('a1', { severity: 'CRITICAL', occurrenceCount: 2 }));
+      await update('a1', 'CRITICAL', 'HIGH');
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+      expect(repeatCount()).toBe('×2');
+      alerts.set('a1', alert('a1', { severity: 'CRITICAL', occurrenceCount: 3 }));
+      await repeat('a1');
+      expect(repeatCount()).toBe('×3');
+    });
+
+    it('counts once when a new-alert read and an escalation read for the same alert are in flight together', async () => {
+      for (const order of ['new first', 'escalation first'] as const) {
+        cleanup(); mocks.getAlert.mockReset();
+        const load = deferred(); const escalation = deferred();
+        mocks.getAlert.mockReturnValueOnce(load.promise).mockReturnValueOnce(escalation.promise);
+        renderPopups();
+        await emit('alert.upserted', 'a1');
+        await update('a1', 'CRITICAL', 'HIGH');
+        expect(mocks.getAlert).toHaveBeenCalledTimes(2);
+        if (order === 'new first') { await load.resolve(alert('a1', { severity: 'HIGH', occurrenceCount: 1 })); await escalation.resolve(alert('a1', { occurrenceCount: 1 })); }
+        else { await escalation.resolve(alert('a1', { occurrenceCount: 1 })); await load.resolve(alert('a1', { severity: 'HIGH', occurrenceCount: 1 })); }
+        expect(cards(), order).toHaveLength(1);
+        expect(cards()[0], order).toHaveAttribute('data-severity', 'CRITICAL');
+        expect(repeatCount(), order).toBeNull();
+      }
+    });
+
+    it('never lets a stale, older read downgrade an open CRITICAL toast to HIGH', async () => {
+      alerts.set('a1', alert('a1', { severity: 'WARNING' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      expect(cards()).toHaveLength(0);
+      const toHigh = deferred(); const toCritical = deferred();
+      mocks.getAlert.mockReturnValueOnce(toHigh.promise).mockReturnValueOnce(toCritical.promise);
+      await update('a1', 'HIGH', 'WARNING');
+      await update('a1', 'CRITICAL', 'HIGH');
+      await toCritical.resolve(alert('a1', { severity: 'CRITICAL' }));
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+      await toHigh.resolve(alert('a1', { severity: 'HIGH' }));
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+      expect(cards()[0]).toHaveAttribute('data-sticky');
+    });
+
+    it('never lowers an open toast even when the newest read is less severe', async () => {
+      alerts.set('a1', alert('a1'));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      alerts.set('a1', alert('a1', { severity: 'HIGH' }));
+      await update('a1', 'CRITICAL', 'WARNING');
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+    });
+
+    it('treats only a known previousSeverity string as an escalation: null, missing or unknown is none', async () => {
+      alerts.set('a1', alert('a1', { severity: 'WARNING' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      alerts.set('a1', alert('a1'));
+      for (const previousSeverity of [null, undefined, 'LOW', 7]) await emit('alert.updated', 'a1', { change: 'updated', status: 'OPEN', severity: 'CRITICAL', previousSeverity });
+      expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+      expect(cards()).toHaveLength(0);
+    });
+
+    it('reopen path: an alert.upserted that carries a lower previousSeverity is an escalation, even for an alert older than the page', async () => {
+      alerts.set('old', alert('old', { firstOccurredAt: '2026-11-28T20:00:00.000Z', lastOccurredAt: '2026-11-28T20:00:00.000Z' }));
+      renderPopups();
+      await emit('alert.upserted', 'old', { change: 'reopened', status: 'OPEN', severity: 'CRITICAL' });
+      expect(cards()).toHaveLength(0);
+      await emit('alert.upserted', 'old', { change: 'reopened', status: 'OPEN', severity: 'CRITICAL', previousSeverity: 'WARNING' });
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+    });
+
+    it('reopen path: a reopen while its toast is open stays one toast, at the restarted count', async () => {
+      alerts.set('a1', alert('a1', { occurrenceCount: 3 }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      expect(repeatCount()).toBe('×3');
+      alerts.set('a1', alert('a1', { occurrenceCount: 1 }));
+      await emit('alert.upserted', 'a1', { change: 'reopened', status: 'OPEN', severity: 'CRITICAL' });
+      expect(cards()).toHaveLength(1);
+      expect(repeatCount()).toBeNull();
     });
   });
 });

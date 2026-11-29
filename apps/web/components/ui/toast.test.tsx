@@ -104,6 +104,105 @@ describe('ToastProvider', () => {
     expect(cards().map((card) => card.querySelector('.toast-title')?.textContent)).toEqual(['Informação: Old']);
   });
 
+  describe('Escape from anywhere on the page', () => {
+    const titles = () => cards().map((card) => card.querySelector('.toast-title')?.textContent);
+    const renderWith = (extra?: React.ReactNode) => render(<ToastProvider><Capture />{extra}</ToastProvider>);
+
+    it('closes the newest toast when focus is on the page body, one per press', () => {
+      renderProvider();
+      act(() => { api.info('Old', 'x'); api.info('New', 'y'); });
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(titles()).toEqual(['Informação: Old']);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(cards()).toHaveLength(0);
+    });
+
+    it('leaves the toast alone when Escape was already handled', () => {
+      renderProvider();
+      act(() => { api.info('Old', 'x'); });
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      event.preventDefault();
+      act(() => { document.body.dispatchEvent(event); });
+      expect(cards()).toHaveLength(1);
+    });
+
+    it('lets an open dialog take Escape first', () => {
+      const { rerender } = renderWith(<section role="dialog" aria-modal="true" aria-label="Editar"><button type="button">Ok</button></section>);
+      act(() => { api.info('Old', 'x'); });
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Ok' }), { key: 'Escape' });
+      expect(cards()).toHaveLength(1);
+      rerender(<ToastProvider><Capture /></ToastProvider>);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(cards()).toHaveLength(0);
+    });
+
+    it('ignores Escape typed in an input, textarea, select or contenteditable', () => {
+      renderWith(<><input aria-label="Pesquisar" /><textarea aria-label="Nota" /><select aria-label="Site"><option>A</option></select><div contentEditable suppressContentEditableWarning aria-label="Texto">x</div></>);
+      act(() => { api.info('Old', 'x'); });
+      for (const field of [screen.getByLabelText('Pesquisar'), screen.getByLabelText('Nota'), screen.getByLabelText('Site'), screen.getByLabelText('Texto')]) {
+        field.focus();
+        fireEvent.keyDown(field, { key: 'Escape' });
+      }
+      expect(cards()).toHaveLength(1);
+    });
+
+    it('stops listening once no toast is open', () => {
+      const listen = vi.spyOn(document, 'addEventListener');
+      const unlisten = vi.spyOn(document, 'removeEventListener');
+      renderProvider();
+      const keydowns = (spy: typeof listen) => spy.mock.calls.filter(([type]) => type === 'keydown').length;
+      expect(keydowns(listen)).toBe(0);
+      act(() => { api.info('Old', 'x'); });
+      expect(keydowns(listen)).toBe(1);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(keydowns(unlisten)).toBe(1);
+    });
+  });
+
+  describe('update in place', () => {
+    const repeat = () => cards()[0].querySelector('.toast-repeat')?.textContent ?? null;
+
+    it('replaces the content without counting a repeat, and restarts the countdown for the new severity', () => {
+      renderProvider();
+      let id = 0;
+      act(() => { id = api.notify({ kind: 'alert', severity: 'HIGH', operation: 'Interface down', dedupeKey: 'alert:1' }); });
+      act(() => { vi.advanceTimersByTime(20_000); });
+      act(() => { expect(api.update(id, { severity: 'CRITICAL', operation: 'Interface down (core)' })).toBe(true); });
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+      expect(cards()[0]).toHaveAttribute('data-sticky');
+      expect(cards()[0].querySelector('.toast-title')).toHaveTextContent('Interface down (core)');
+      expect(repeat()).toBeNull();
+      act(() => { vi.advanceTimersByTime(120_000); });
+      expect(cards()).toHaveLength(1);
+    });
+
+    it('sets ×N to a given count, keeps it otherwise, and changes nothing when nothing differs', () => {
+      renderProvider();
+      let id = 0;
+      act(() => { id = api.notify({ kind: 'alert', severity: 'HIGH', operation: 'Interface down', dedupeKey: 'alert:1' }); });
+      act(() => { api.update(id, {}, { count: 3 }); });
+      expect(repeat()).toBe('×3');
+      const version = screen.getByRole('alert').innerHTML;
+      act(() => { api.update(id, { severity: 'HIGH' }, { count: 3 }); });
+      expect(screen.getByRole('alert').innerHTML).toBe(version);
+      act(() => { api.update(id, { message: 'Gi0/1' }); });
+      expect(repeat()).toBe('×3');
+      act(() => { api.notify({ kind: 'alert', severity: 'HIGH', operation: 'Interface down', dedupeKey: 'alert:1' }); });
+      expect(repeat()).toBe('×4');
+    });
+
+    it('returns false for a toast that is no longer open', () => {
+      renderProvider();
+      let id = 0;
+      act(() => { id = api.info('Old', 'x'); });
+      act(() => { api.dismiss(id); });
+      act(() => { expect(api.update(id, { message: 'y' })).toBe(false); });
+      expect(cards()).toHaveLength(0);
+    });
+  });
+
   it('renders an alert toast with severity, meta and actions; CRITICAL is sticky, HIGH lasts 30 s', () => {
     const acknowledge = vi.fn();
     renderProvider();
