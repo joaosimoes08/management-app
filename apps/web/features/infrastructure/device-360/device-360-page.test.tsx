@@ -38,6 +38,13 @@ beforeEach(() => { roles.current = ['ADMIN']; vi.mocked(apiFetch).mockReset(); }
 afterEach(cleanup);
 
 describe('Device360Page', () => {
+  it('names missing required configs by their registry label, not the raw key', async () => {
+    const registry = { tabs: [], configs: [{ key: 'rearImage', kind: 'FEATURE', tab: 'imagens', fields: [], label: 'Imagem traseira', missingMessage: '' }, { key: 'power', kind: 'FEATURE', tab: 'energia', fields: [], label: 'Tomadas de energia', missingMessage: '' }] };
+    routeApi({ '/api/v1/devices/required-configs': registry }, { ...device, requiredConfig: { missing: ['rearImage', 'power', 'futureKey'], missingTabs: [], complete: false } });
+    renderPage();
+    expect(await screen.findByText('Configuração em falta: Imagem traseira, Tomadas de energia, futureKey')).toBeInTheDocument();
+  });
+
   it('loads the device photo with the Bearer token and shows it from a blob URL, never the API URL directly', async () => {
     clearAssetBlobCache();
     setApiTokenProvider(async () => 'test-token');

@@ -22,6 +22,8 @@ import { AssetImage } from '../components/asset-image';
 import { device360Keys, getDeviceAttestation, getDeviceSnmpOverview, listDevice360Connections, listDeviceAuditEvents, listDeviceHosts, listDeviceLifecycleDates, listDeviceOpenChanges, q } from './api';
 import { portugueseText, type InfrastructureText } from '../infrastructure-text';
 import { isRealDeviceId } from '../device-id';
+import { useRequiredConfigRegistry } from '../device-requirements';
+import { localizeServerText } from '@/lib/i18n/server-text';
 
 /**
  * Step 29 — read-first Device 360 page.
@@ -90,6 +92,14 @@ function SectionBody<T>({ query, empty, children }: { query: { data?: T; isLoadi
   if (query.data === undefined) return <EmptyLine>{ui('infrastructure.device360Page.noData')}</EmptyLine>;
   const message = empty(query.data);
   return message ? <EmptyLine>{message}</EmptyLine> : <>{children(query.data)}</>;
+}
+
+/** The API sends required-config keys (rearImage, power): each is shown by its registry label in the active language. Mounted only when something is missing, so the registry is loaded only then. */
+function MissingConfigNote({ missing }: { missing: string[] }) {
+  const ui = useUiText();
+  const registry = useRequiredConfigRegistry();
+  const label = (key: string) => { const text = registry?.configs?.find((config) => config.key === key)?.label; return text ? localizeServerText(ui, text) : key; };
+  return <p className="ipam-scope-note" role="status">{ui('infrastructure.device360Page.missingConfiguration')} {missing.map(label).join(', ')}</p>;
 }
 
 export function Device360Page({ deviceId }: { deviceId: string }) {
@@ -174,7 +184,7 @@ export function Device360Page({ deviceId }: { deviceId: string }) {
           <dt>{ui('infrastructure.device360Page.source')}</dt><dd>{device.source || '—'}</dd>
         </dl>
         {device.notes && <p className="panel-description">{ui('infrastructure.device360Page.notes')} {device.notes}</p>}
-        {device.requiredConfig && !device.requiredConfig.complete && <p className="ipam-scope-note" role="status">{ui('infrastructure.device360Page.missingConfiguration')} {device.requiredConfig.missing.join(', ')}</p>}
+        {device.requiredConfig && !device.requiredConfig.complete && <MissingConfigNote missing={device.requiredConfig.missing} />}
       </Section>
 
       <Section id="interfaces" title={ui('infrastructure.device360Page.interfacesAndIps')} fullHref={`/ipam${q({ siteId, q: device.name })}`} fullLabel={ui('infrastructure.device360Page.viewInIpam')}>
