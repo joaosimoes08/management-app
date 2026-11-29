@@ -36,7 +36,7 @@ describe('AuthGate', () => {
     const { container } = render(<AuthGate><p>app</p></AuthGate>);
     const sources = Array.from(container.querySelectorAll('img')).map((image) => image.getAttribute('src'));
     expect(sources).toContain('/brand/civernode-mark.png');
-    expect(sources).toContain('/brand/auth-scene.png');
+    expect(sources).toContain('/brand/auth-scene.webp');
     expect(container.querySelectorAll('img[alt=""]')).toHaveLength(2);
     expect(screen.getByText('ORG')).toBeInTheDocument();
     expect(screen.queryByText('SECURE INFRASTRUCTURE')).toBeNull();

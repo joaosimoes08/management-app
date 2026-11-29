@@ -10,13 +10,18 @@ import Link from 'next/link';
 import { AppHeader } from './app-header';
 import { AppSidebar } from './app-sidebar';
 import { useUiText } from '@/components/ui/use-ui-text';
-import { GlobalSearchPalette, type LocalSearchContext, type RackSearchContext } from './global-search';
+import dynamic from 'next/dynamic';
+import type { LocalSearchContext, RackSearchContext } from './global-search';
+import { OverlayFallback } from '@/components/ui/lazy-fallback';
 import { UserMenu } from './user-menu';
 import { ResponsiveToolbarActions } from './responsive-overflow';
 import { useToolbarFit } from './use-toolbar-fit';
 import { helpArticle, helpArticleForPath } from '@/features/help/articles';
 import { useI18n } from '@/lib/i18n';
 import { STORAGE_KEYS, getLocalItem } from '@/lib/storage-keys';
+
+/** The ⌘K palette mounts (and its code loads) only once opened; it renders nothing while closed anyway. */
+const GlobalSearchPalette = dynamic(() => import('./global-search').then((module) => module.GlobalSearchPalette), { ssr: false, loading: OverlayFallback });
 
 export type TopbarSearchConfig = LocalSearchContext;
 export type AppShellProps = { children: ReactNode; section: string; context?: string[]; search?: TopbarSearchConfig; rackSearch?: RackSearchContext; globalSearch?: boolean; moduleTabs?: ReactNode; toolbar?: ReactNode; toolbarKey?: string; actions?: ReactNode; /** false when the page's own h1 already shows the section name, so the toolbar does not repeat it. */ showSectionTitle?: boolean; /** Help article slug for the "?" link when the path alone is not enough (e.g. a tab). */ helpTopic?: string };
@@ -131,7 +136,7 @@ export function AppShellFrame({ children }: { children: ReactNode }) {
     <a className="skip-link" href="#main-content" onClick={skipToContent}>{t('shell.skipToContent')}</a>
     <AppHeader moduleTabs={moduleTabs} onOpenSidebar={() => setSidebarOpen((value) => !value)} onOpenGlobalSearch={() => setGlobalSearchOpen(true)} />
     <div className="dashboard-frame"><AppSidebar collapsed={collapsed} onToggle={toggleCollapsed} onClose={() => setSidebarOpen(false)} /><button className="sidebar-backdrop" aria-label={t('shell.closeMenu')} onClick={() => setSidebarOpen(false)} /><section className="content-area"><PageToolbarContext.Provider value={toolbarActionsElement}><div ref={toolbarRef} className={`context-toolbar ${section === 'Dashboard' ? 'dashboard-context-toolbar' : ''} ${toolbarCompact && controlsOpen ? 'controls-open' : ''}`} role="region" aria-label={t('shell.pageControls')} data-compact={toolbarCompact ? '' : undefined}><div className="context-toolbar-title">{showSectionTitle && <strong>{section}</strong>}{breadcrumb ? <span>{breadcrumb}</span> : null}{help && <Link className="icon-button subtle context-toolbar-help" href={`/ajuda/${help.slug}`} aria-label={helpLabel} title={helpLabel}><CircleHelp size={14} /></Link>}</div><button type="button" className="context-toolbar-controls-toggle" aria-expanded={toolbarCompact && controlsOpen} aria-controls={controlsId} hidden={!toolbarCompact} onClick={() => setControlsOpen((open) => !open)}><SlidersHorizontal size={15} aria-hidden="true" /><span>{t('shell.controls')}</span><ChevronDown size={14} aria-hidden="true" /></button><div className="context-toolbar-controls" id={controlsId}><m.div key={`${transitionKey}:navigation`} className="context-toolbar-navigation" initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18, ease: 'easeOut' }}>{toolbar}</m.div><m.div key={`${transitionKey}:actions`} className="context-toolbar-actions" ref={setToolbarActionsElement} initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18, ease: 'easeOut' }}><ResponsiveToolbarActions>{actions}</ResponsiveToolbarActions></m.div></div></div><main id="main-content" className="app-shell-content" tabIndex={-1}>{children}</main></PageToolbarContext.Provider></section></div>
-    <GlobalSearchPalette open={globalSearchOpen} onClose={() => setGlobalSearchOpen(false)} rackSearch={rackSearch} localSearch={search} />
+    {globalSearchOpen && <GlobalSearchPalette open onClose={() => setGlobalSearchOpen(false)} rackSearch={rackSearch} localSearch={search} />}
   </div></LazyMotion></MotionConfig></PageShellConfigContext.Provider>;
 }
 

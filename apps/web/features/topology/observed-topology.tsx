@@ -6,6 +6,7 @@ import { AlertTriangle, Check, Clock3, RefreshCw, RotateCcw } from 'lucide-react
 import { listAllDevices } from '@/features/infrastructure/api';
 import { useAuth } from '@/lib/auth';
 import { useSiteContext } from '@/lib/site-context';
+import { topologyDevicesKey } from './api';
 import { applyTopologyProposal, getSnmpDeviceOverview, listDeviceLldpObservations, listDeviceTopologyProposals, rejectTopologyProposal, undoTopologyProposal, type LldpObservation, type NeighborProtocol, type SnmpInterfaceObservation, type TopologyProposal } from './observed-api';
 import { formatDateTime } from '@/lib/format/date';
 import { useUiText } from '@/components/ui/use-ui-text';
@@ -39,7 +40,7 @@ export function ObservedTopology({ onToolbarChange }: { onToolbarChange: Dispatc
   const queryClient = useQueryClient();
   const [deviceId, setDeviceId] = useState('');
   const [error, setError] = useState('');
-  const devices = useQuery({ queryKey: ['topology', 'observed', 'devices', siteId], queryFn: () => listAllDevices(siteId, ''), enabled: Boolean(siteId) });
+  const devices = useQuery({ queryKey: topologyDevicesKey(siteId), queryFn: () => listAllDevices(siteId, ''), enabled: Boolean(siteId) });
   const deviceItems = useMemo(() => devices.data?.items ?? [], [devices.data?.items]);
   const selectedDeviceId = deviceId || deviceItems[0]?.id || '';
   const selectedDevice = deviceItems.find((item) => item.id === selectedDeviceId);
@@ -55,7 +56,7 @@ export function ObservedTopology({ onToolbarChange }: { onToolbarChange: Dispatc
   const reject = useMutation({ mutationFn: rejectTopologyProposal, onSuccess: invalidate, onError: (cause) => setError(cause instanceof Error ? cause.message : tx('topology.observedTopology.couldNotRejectThisProposal')) });
   const undo = useMutation({ mutationFn: undoTopologyProposal, onSuccess: invalidate, onError: (cause) => setError(cause instanceof Error ? cause.message : tx('topology.observedTopology.couldNotRevertThisChange')) });
   const busy = apply.isPending || reject.isPending || undo.isPending;
-  const refresh = useCallback(async () => { setError(''); await Promise.all([queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'devices', siteId] }), ...(selectedDeviceId ? [queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'snapshot', selectedDeviceId] }), queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'links', selectedDeviceId] }), queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'proposals', selectedDeviceId] })] : [])]); }, [queryClient, selectedDeviceId, siteId]);
+  const refresh = useCallback(async () => { setError(''); await Promise.all([queryClient.refetchQueries({ queryKey: topologyDevicesKey(siteId) }), ...(selectedDeviceId ? [queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'snapshot', selectedDeviceId] }), queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'links', selectedDeviceId] }), queryClient.refetchQueries({ queryKey: ['topology', 'observed', 'proposals', selectedDeviceId] })] : [])]); }, [queryClient, selectedDeviceId, siteId]);
   useEffect(() => { onToolbarChange(<><label className="observed-device-select">{tx('topology.observedTopology.equipment')}<select className="context-toolbar-selector" aria-label={tx('topology.observedTopology.deviceForSnmpObservation')} value={selectedDeviceId} onChange={(event) => setDeviceId(event.target.value)}><option value="">{tx('topology.observedTopology.selectADevice')}</option>{deviceItems.map((device) => <option key={device.id} value={device.id}>{`${device.name} · ${device.managementIp || tx('topology.observed.noManagementIp', 'sem IP de gestão')}`}</option>)}</select></label><button className="secondary-button" onClick={() => void refresh()} disabled={devices.isFetching || overview.isFetching || links.isFetching || proposals.isFetching}><RefreshCw size={14} className={devices.isFetching || overview.isFetching || links.isFetching || proposals.isFetching ? 'spin' : ''} /> {tx('topology.observedTopology.refresh')}</button></>); }, [deviceItems, devices.isFetching, links.isFetching, onToolbarChange, overview.isFetching, proposals.isFetching, refresh, selectedDeviceId, tx]);
   const snapshot = overview.data?.latestSnapshot;
   const items = proposals.data ?? [];

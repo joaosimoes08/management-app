@@ -11,7 +11,7 @@ import styles from './auth-visual.module.css';
 function AuthVisual({ organizationName, tagline, error }: { organizationName: string; tagline: string; error: boolean }) {
   return <div className={`${styles.visual} ${error ? styles.error : ''}`} aria-hidden="true">
     {/* Decorative scene; swap the artwork by changing AUTH_SCENE_IMAGE in lib/brand.ts. */}
-    <img className={styles.scene} src={AUTH_SCENE_IMAGE} alt="" />
+    <img className={styles.scene} src={AUTH_SCENE_IMAGE} width={1536} height={1024} decoding="async" fetchPriority="high" alt="" />
     <div className={styles.copy}><img className={styles.mark} src={BRAND_MARK_IMAGE} width={36} height={36} alt="" /><span className={styles.organization}>{organizationName.toLocaleUpperCase()}</span><strong className={styles.tagline}>{tagline}</strong></div>
   </div>;
 }

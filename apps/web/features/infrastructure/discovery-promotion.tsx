@@ -4,7 +4,10 @@ import { useState } from 'react';
 import { Check, RadioTower } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
 import { useUiText } from '@/components/ui/use-ui-text';
-import { SnmpSetupWizard } from '@/features/snmp/snmp-setup-wizard';
+import dynamic from 'next/dynamic';
+import { OverlayFallback } from '@/components/ui/lazy-fallback';
+
+const SnmpSetupWizard = dynamic(() => import('@/features/snmp/snmp-setup-wizard').then((module) => module.SnmpSetupWizard), { ssr: false, loading: OverlayFallback });
 import type { DeviceForm } from './forms';
 import type { DeviceModel } from './types';
 

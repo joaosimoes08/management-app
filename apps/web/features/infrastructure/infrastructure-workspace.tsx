@@ -3,6 +3,8 @@
 import { infrastructureHelpTopic } from '@/features/help/articles';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import dynamic from 'next/dynamic';
+import { OverlayFallback, PanelFallback } from '@/components/ui/lazy-fallback';
 import { usePowerDefaults } from './use-power-defaults';
 import { useAssets, useDeviceInterfaces, useDeviceModels, useDevices, useEffectiveAccess, useSiteLocations, useSiteRacks, useSiteVlans } from './hooks/infrastructure-queries';
 import { useWorkspaceNavigation } from './hooks/use-workspace-navigation';
@@ -40,17 +42,9 @@ import {
   getSiteLocations,
 } from './api';
 import { readInfrastructureContext, writeInfrastructureContext } from './utils';
-import { BuildingModal } from './components/sites/building-modal';
-import { RoomModal } from './components/sites/room-modal';
 import { useSnmpHealthMap } from '@/features/snmp/health/health-api';
-import { RetirementReviewModal } from './components/devices/retirement-review-modal';
 import { DeepLinkDeviceLoader } from './components/devices/deep-link-device-loader';
-import { InterfaceEditor } from './components/models/interface-editor';
-import { PortLayoutEditor } from './components/models/port-layout-editor';
-import { AssetUploadModal } from './components/assets/asset-upload-modal';
-import { EntityEditor } from './components/editors/entity-editor';
 import { mapApiFieldErrors, settingsTabFromSearch, useRequiredConfigRegistry, type DeviceEditorTab, type MappedFieldError } from './device-requirements';
-import { LinuxHosts } from './components/linux-hosts';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { hasDeviceUrlFilters } from './device-filters';
 import { setDeviceTags } from '@/features/tags/api';
@@ -63,12 +57,24 @@ import { LocationControls } from './tabs/location-controls';
 import { SitesTab } from './tabs/sites-tab';
 import { RacksTab } from './tabs/racks-tab';
 import { DevicesTab } from './tabs/devices-tab';
-import { LifecycleTab } from './tabs/lifecycle-tab';
-import { ModelsTab } from './tabs/models-tab';
-import { AssetsTab } from './tabs/assets-tab';
-import { InterfacesTab } from './tabs/interfaces-tab';
-import { PermissionsTab } from './tabs/permissions-tab';
 import { localizeServerText } from '@/lib/i18n/server-text';
+
+// Code-split below the route: modals and editors load when first opened, tabs other than sites/racks/devices
+// when first selected, so the default /infraestrutura view does not parse them.
+const BuildingModal = dynamic(() => import('./components/sites/building-modal').then((module) => module.BuildingModal), { ssr: false, loading: OverlayFallback });
+const RoomModal = dynamic(() => import('./components/sites/room-modal').then((module) => module.RoomModal), { ssr: false, loading: OverlayFallback });
+const RetirementReviewModal = dynamic(() => import('./components/devices/retirement-review-modal').then((module) => module.RetirementReviewModal), { ssr: false, loading: OverlayFallback });
+const InterfaceEditor = dynamic(() => import('./components/models/interface-editor').then((module) => module.InterfaceEditor), { ssr: false, loading: OverlayFallback });
+const PortLayoutEditor = dynamic(() => import('./components/models/port-layout-editor').then((module) => module.PortLayoutEditor), { ssr: false, loading: OverlayFallback });
+const AssetUploadModal = dynamic(() => import('./components/assets/asset-upload-modal').then((module) => module.AssetUploadModal), { ssr: false, loading: OverlayFallback });
+const EntityEditor = dynamic(() => import('./components/editors/entity-editor').then((module) => module.EntityEditor), { ssr: false, loading: OverlayFallback });
+const LinuxHosts = dynamic(() => import('./components/linux-hosts').then((module) => module.LinuxHosts), { ssr: false, loading: PanelFallback });
+const LifecycleTab = dynamic(() => import('./tabs/lifecycle-tab').then((module) => module.LifecycleTab), { ssr: false, loading: PanelFallback });
+const ModelsTab = dynamic(() => import('./tabs/models-tab').then((module) => module.ModelsTab), { ssr: false, loading: PanelFallback });
+const AssetsTab = dynamic(() => import('./tabs/assets-tab').then((module) => module.AssetsTab), { ssr: false, loading: PanelFallback });
+const InterfacesTab = dynamic(() => import('./tabs/interfaces-tab').then((module) => module.InterfacesTab), { ssr: false, loading: PanelFallback });
+const PermissionsTab = dynamic(() => import('./tabs/permissions-tab').then((module) => module.PermissionsTab), { ssr: false, loading: PanelFallback });
+
 
 const EMPTY_IPS: IpAddress[] = [];
 const NO_ACTIONS: string[] = [];
@@ -568,7 +574,7 @@ export function InfrastructureWorkspace() {
   }), [siteId, navigation, devices, device, snmpHealth, racks, roleCanEdit, canEdit, canUpdateDevice, canEditPower, scopeActions, openDevice, editDevice, invalidateInfrastructure, askConfirm, offerPowerStep]);
 
   const errorText = error === DEEP_LINK_ERROR ? ui(DEEP_LINK_ERROR) : error;
-  if (!siteId) return <PageShell section={ui('infrastructure.workspace.infrastructure')} helpTopic={helpTopic} moduleTabs={canReadHosts ? tabNavigation : undefined}><div className="module-page infrastructure-workspace"><header className="workspace-head"><div><h1>{ui('infrastructure.workspace.infrastructure')}</h1><p>{ui('infrastructure.workspace.selectASiteInThe')}</p></div></header>{deepLinkedDeviceId ? <><DeepLinkDeviceLoader deviceId={deepLinkedDeviceId} loadDevice={getDevice} onOpen={openDeepLinkedDevice} onError={reportDeepLinkError} /><section className="ipam-card empty-context"><MapPinned size={28} /><strong>{device ? `${device.name} · ${device.type}` : errorText || ui('infrastructure.workspace.loadingEquipment')}</strong><p>{ui('infrastructure.workspace.oEquipamentoEstaNoSite')}</p></section><EntityEditor modal={modal} close={() => setModal('')} editingId={editingId} animateDeviceEntry={animateDeviceEdit} form={{ rack: rackForm, device: deviceForm, model: modelForm }} setForm={{ rack: setRackForm, device: setDeviceForm, model: setModelForm }} rooms={[]} racks={[]} models={[]} assets={[]} ips={EMPTY_IPS} save={save} formError={formError} deviceFieldErrors={deviceFieldErrors} deviceTab={deviceEditorTab} /></> : <section className="ipam-card empty-context"><MapPinned size={28} /><strong>{ui('infrastructure.workspace.selectASiteInThe2')}</strong></section>}{serverHosts}</div></PageShell>;
+  if (!siteId) return <PageShell section={ui('infrastructure.workspace.infrastructure')} helpTopic={helpTopic} moduleTabs={canReadHosts ? tabNavigation : undefined}><div className="module-page infrastructure-workspace"><header className="workspace-head"><div><h1>{ui('infrastructure.workspace.infrastructure')}</h1><p>{ui('infrastructure.workspace.selectASiteInThe')}</p></div></header>{deepLinkedDeviceId ? <><DeepLinkDeviceLoader deviceId={deepLinkedDeviceId} loadDevice={getDevice} onOpen={openDeepLinkedDevice} onError={reportDeepLinkError} /><section className="ipam-card empty-context"><MapPinned size={28} /><strong>{device ? `${device.name} · ${device.type}` : errorText || ui('infrastructure.workspace.loadingEquipment')}</strong><p>{ui('infrastructure.workspace.oEquipamentoEstaNoSite')}</p></section>{modal && modal !== 'layout' && <EntityEditor modal={modal} close={() => setModal('')} editingId={editingId} animateDeviceEntry={animateDeviceEdit} form={{ rack: rackForm, device: deviceForm, model: modelForm }} setForm={{ rack: setRackForm, device: setDeviceForm, model: setModelForm }} rooms={[]} racks={[]} models={[]} assets={[]} ips={EMPTY_IPS} save={save} formError={formError} deviceFieldErrors={deviceFieldErrors} deviceTab={deviceEditorTab} />}</> : <section className="ipam-card empty-context"><MapPinned size={28} /><strong>{ui('infrastructure.workspace.selectASiteInThe2')}</strong></section>}{serverHosts}</div></PageShell>;
   const locationControls = <LocationControls buildings={buildings} rooms={rooms} buildingId={buildingId} roomId={roomId} chooseBuilding={chooseBuilding} chooseRoom={chooseRoom} canCreateBuilding={canCreateBuilding} canCreateRoom={canCreateRoom} canUpdateBuilding={canUpdateBuilding} canUpdateRoom={canUpdateRoom} onEditBuilding={(building) => { setEditingLocationId(building.id); setBuildingForm({ name: building.name, description: building.description ?? '' }); setModal('building-edit'); }} onEditRoom={(room) => { setEditingLocationId(room.id); setRoomForm({ name: room.name, buildingId: room.buildingId }); setModal('room-edit'); }} busy={busy} />;
 
   if (tab === 'permissions' && effective?.tabs?.permissions) return <PageShell section={ui('infrastructure.workspace.physicalMap')} toolbarKey={tab} helpTopic={helpTopic} moduleTabs={tabNavigation}><PermissionsTab siteId={siteId} buildings={buildings} /></PageShell>;
@@ -581,14 +587,14 @@ export function InfrastructureWorkspace() {
     {tab === 'models' && effective?.tabs?.models && <ModelsTab models={models} onEdit={(model) => { setEditingId(model.id); setModelForm(modelFormFrom(model)); setModal('model'); }} onLayout={openLayout} />}
     {tab === 'assets' && effective?.tabs?.assets && <AssetsTab assets={assets} />}
     {tab === 'interfaces' && effective?.tabs?.interfaces && <InterfacesTab interfaces={interfaces} selectedInterface={selectedInterface} onInterface={editInterface} />}
-    <EntityEditor modal={modalForEditor} close={() => setModal('')} editingId={editingId} animateDeviceEntry={animateDeviceEdit} form={{ rack: rackForm, device: deviceForm, model: modelForm }} setForm={{ rack: setRackForm, device: setDeviceForm, model: setModelForm }} rooms={rooms} racks={racks} models={models} assets={assets} ips={EMPTY_IPS} save={save} formError={formError} deviceFieldErrors={deviceFieldErrors} deviceTab={deviceEditorTab} saveRack={() => saveRack()} rackPower={{ blocked: rackPowerBlocked, onDisconnectAllUps: canEditPower ? () => void disconnectAllUps() : undefined, disconnecting: disconnectingUps }} onDevicePower={canEditPower && editingId ? () => void offerPowerStep({ id: editingId, name: deviceForm.name, rackId: deviceForm.rackId, powerPlugCount: deviceForm.powerPlugCount ? Number(deviceForm.powerPlugCount) : null, model: models.find((item) => item.id === deviceForm.modelId) ?? null }, deviceForm.rackId, true) : undefined} />
+    {modalForEditor && modalForEditor !== 'layout' && <EntityEditor modal={modalForEditor} close={() => setModal('')} editingId={editingId} animateDeviceEntry={animateDeviceEdit} form={{ rack: rackForm, device: deviceForm, model: modelForm }} setForm={{ rack: setRackForm, device: setDeviceForm, model: setModelForm }} rooms={rooms} racks={racks} models={models} assets={assets} ips={EMPTY_IPS} save={save} formError={formError} deviceFieldErrors={deviceFieldErrors} deviceTab={deviceEditorTab} saveRack={() => saveRack()} rackPower={{ blocked: rackPowerBlocked, onDisconnectAllUps: canEditPower ? () => void disconnectAllUps() : undefined, disconnecting: disconnectingUps }} onDevicePower={canEditPower && editingId ? () => void offerPowerStep({ id: editingId, name: deviceForm.name, rackId: deviceForm.rackId, powerPlugCount: deviceForm.powerPlugCount ? Number(deviceForm.powerPlugCount) : null, model: models.find((item) => item.id === deviceForm.modelId) ?? null }, deviceForm.rackId, true) : undefined} />}
     {powerStep && <DevicePowerStep key={`${powerStep.device.id}:${powerStep.rack.id}`} device={powerStep.device} plugs={powerStep.plugs} rack={powerStep.rack} moved={powerStep.moved} onSave={savePowerStep} onSkip={skipPowerStep} error={powerStepError} />}
     {promotedDevice && !powerStep && !modal && <DiscoveryPromotionSnmpOffer key={promotedDevice.id} device={promotedDevice} canConfigureSnmp={hasRole('ADMIN')} close={() => setPromotedDevice(null)} onConfigured={() => void invalidateInfrastructure()} />}
     {modal === 'interface' && <InterfaceEditor modal={modal} close={() => setModal('')} form={{ interface: interfaceForm }} setForm={{ interface: setInterfaceForm }} vlans={vlans} save={save} formError={formError} />}
-    <BuildingModal modal={modal === 'building' || modal === 'building-edit'} editing={modal === 'building-edit'} close={() => { setModal(''); setEditingLocationId(''); }} buildingForm={buildingForm} setBuildingForm={setBuildingForm} createBuilding={createBuilding} />
-    <RoomModal modal={modal === 'room' || modal === 'room-edit'} editing={modal === 'room-edit'} close={() => { setModal(''); setEditingLocationId(''); }} roomForm={roomForm} setRoomForm={setRoomForm} buildings={buildings} createRoom={createRoom} />
-    <AssetUploadModal modal={modal === 'asset-upload'} close={() => setModal('')} file={assetUpload.pendingUpload} name={assetUpload.assetName} setName={assetUpload.setAssetName} modelId={assetUpload.uploadModelId} setModelId={assetUpload.setUploadModelId} face={assetUpload.uploadFace} setFace={assetUpload.setUploadFace} models={models} choose={assetUpload.chooseUpload} submit={assetUpload.submitUpload} busy={assetUpload.uploading} />
-    <PortLayoutEditor modal={modal === 'layout'} close={() => setModal('')} layoutModel={portLayout.layoutModel} faces={portLayout.layoutFaces} setFaces={portLayout.setLayoutFaces} face={portLayout.layoutFace} setFace={portLayout.setLayoutFace} assets={assets} assetIds={portLayout.layoutAssetIds} setAssetId={portLayout.setLayoutAssetId} detect={(face) => void portLayout.detectLayout(face)} confirm={portLayout.confirmLayout} saving={portLayout.layoutSaving} error={portLayout.layoutError} />
+    {(modal === 'building' || modal === 'building-edit') && <BuildingModal modal editing={modal === 'building-edit'} close={() => { setModal(''); setEditingLocationId(''); }} buildingForm={buildingForm} setBuildingForm={setBuildingForm} createBuilding={createBuilding} />}
+    {(modal === 'room' || modal === 'room-edit') && <RoomModal modal editing={modal === 'room-edit'} close={() => { setModal(''); setEditingLocationId(''); }} roomForm={roomForm} setRoomForm={setRoomForm} buildings={buildings} createRoom={createRoom} />}
+    {modal === 'asset-upload' && <AssetUploadModal modal close={() => setModal('')} file={assetUpload.pendingUpload} name={assetUpload.assetName} setName={assetUpload.setAssetName} modelId={assetUpload.uploadModelId} setModelId={assetUpload.setUploadModelId} face={assetUpload.uploadFace} setFace={assetUpload.setUploadFace} models={models} choose={assetUpload.chooseUpload} submit={assetUpload.submitUpload} busy={assetUpload.uploading} />}
+    {modal === 'layout' && <PortLayoutEditor modal close={() => setModal('')} layoutModel={portLayout.layoutModel} faces={portLayout.layoutFaces} setFaces={portLayout.setLayoutFaces} face={portLayout.layoutFace} setFace={portLayout.setLayoutFace} assets={assets} assetIds={portLayout.layoutAssetIds} setAssetId={portLayout.setLayoutAssetId} detect={(face) => void portLayout.detectLayout(face)} confirm={portLayout.confirmLayout} saving={portLayout.layoutSaving} error={portLayout.layoutError} />}
     {tagEditorDevice && siteId && <TagEditor siteId={siteId} canCreate={canManageTags} itemLabel={tagEditorDevice.name} selected={tagEditorDevice.tags ?? []} save={async (tagIds) => { await setDeviceTags(tagEditorDevice.id, tagIds); void queryClient.invalidateQueries({ queryKey: ['infrastructure', 'devices', siteId] }); void queryClient.invalidateQueries({ queryKey: ['tags', siteId] }); void queryClient.invalidateQueries({ queryKey: ['device-360', tagEditorDevice.id] }); }} close={() => setTagEditorDevice(null)} />}
     {managingDeviceTags && siteId && <TagManager siteId={siteId} canManage={canManageTags} close={() => setManagingDeviceTags(false)} onChanged={() => void queryClient.invalidateQueries({ queryKey: ['infrastructure', 'devices', siteId] })} />}
     {retirementDeviceId && <RetirementReviewModal deviceId={retirementDeviceId} close={() => setRetirementDeviceId('')} retired={() => { setRetirementDeviceId(''); queryClient.invalidateQueries({ queryKey: ['infrastructure', 'devices', siteId] }); }} />}
