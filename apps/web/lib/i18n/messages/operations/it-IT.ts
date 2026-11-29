@@ -18,6 +18,7 @@ export const messages: Record<string, string> = {
   "operations.alerts.failure.FORBIDDEN": "Nessuna autorizzazione a modificare questo avviso.",
   "operations.alerts.failure.INVALID": "Richiesta non valida.",
   "operations.alerts.failure.ERROR": "Errore imprevisto.",
+  "operations.alerts.failure.CONFLICT": "Questo avviso ha già cambiato stato.",
   "operations.alerts.done.ACKNOWLEDGE.one": "{count} avviso preso in carico",
   "operations.alerts.done.ACKNOWLEDGE.other": "{count} avvisi presi in carico",
   "operations.alerts.done.SNOOZE.one": "{count} avviso posticipato",

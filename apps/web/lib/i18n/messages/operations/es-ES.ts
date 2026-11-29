@@ -18,6 +18,7 @@ export const messages: Record<string, string> = {
   "operations.alerts.failure.FORBIDDEN": "Sin permiso para modificar esta alerta.",
   "operations.alerts.failure.INVALID": "Solicitud no válida.",
   "operations.alerts.failure.ERROR": "Error inesperado.",
+  "operations.alerts.failure.CONFLICT": "Esta alerta ya cambió de estado.",
   "operations.alerts.done.ACKNOWLEDGE.one": "{count} alerta reconocida",
   "operations.alerts.done.ACKNOWLEDGE.other": "{count} alertas reconocidas",
   "operations.alerts.done.SNOOZE.one": "{count} alerta pospuesta",

@@ -25,16 +25,17 @@ export const isAlertActionable = (alert: Actionable, isAdmin: boolean) => alert.
 
 export type AlertActionOutcome = { action: BulkAlertAction; succeeded: number; failed: number; snoozedUntil?: string; failures: Array<{ title: string; message: string }> };
 
-const FAILURE_CODES = ['NOT_FOUND', 'FORBIDDEN', 'INVALID', 'ERROR'];
+const FAILURE_CODES = ['NOT_FOUND', 'FORBIDDEN', 'INVALID', 'CONFLICT', 'ERROR'];
 const failureMessage = (code: string, t: Translate) => t(`operations.alerts.failure.${FAILURE_CODES.includes(code) ? code : 'ERROR'}`);
 
+// CONFLICT (409 ALERT_STATE_CHANGED) carries the API's Portuguese sentence with the raw status: shown as our own translated text instead.
 export function alertOutcome(response: BulkAlertResponse, titles: ReadonlyMap<string, string>, t: Translate): AlertActionOutcome {
   return {
     action: response.action,
     succeeded: response.succeeded,
     failed: response.failed,
     snoozedUntil: response.snoozedUntil,
-    failures: response.results.flatMap((item) => item.ok ? [] : [{ title: titles.get(item.id) ?? item.id, message: item.message || failureMessage(item.code, t) }]),
+    failures: response.results.flatMap((item) => item.ok ? [] : [{ title: titles.get(item.id) ?? item.id, message: item.code === 'CONFLICT' ? failureMessage(item.code, t) : item.message || failureMessage(item.code, t) }]),
   };
 }
 

@@ -16,6 +16,7 @@ export const messages = {
   "operations.alerts.failure.FORBIDDEN": "Sem permissão para alterar este alerta.",
   "operations.alerts.failure.INVALID": "Pedido inválido.",
   "operations.alerts.failure.ERROR": "Erro inesperado.",
+  "operations.alerts.failure.CONFLICT": "Este alerta já mudou de estado.",
   "operations.alerts.done.ACKNOWLEDGE.one": "{count} alerta reconhecido",
   "operations.alerts.done.ACKNOWLEDGE.other": "{count} alertas reconhecidos",
   "operations.alerts.done.SNOOZE.one": "{count} alerta adiado",
