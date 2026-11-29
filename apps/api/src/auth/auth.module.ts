@@ -4,6 +4,7 @@ import { AuthGuard } from './auth.guard';
 import { RolesGuard } from './roles.guard';
 import { UserThrottlerGuard } from './user-throttler.guard';
 import { AuthService } from './auth.service';
+import { SessionAuditGate } from './session-audit-gate';
 import { AuditModule } from '../audit/audit.module';
 import { AuthController } from './auth.controller';
 
@@ -12,6 +13,8 @@ import { AuthController } from './auth.controller';
   controllers: [AuthController],
   providers: [
     AuthService,
+    // Built with no store: it creates its own Redis client on init.
+    { provide: SessionAuditGate, useFactory: () => new SessionAuditGate() },
     AuthGuard,
     RolesGuard,
     // Global guards run in this order: verify the token, then rate-limit per verified user, then check roles.

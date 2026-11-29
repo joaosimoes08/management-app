@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaClient } from '@simoes/database';
 import { AuditService } from '../audit/audit.service';
 import { ApplicationRole, isApplicationRole } from './roles';
+import { SessionAuditGate } from './session-audit-gate';
 
 /** Prisma P2002: unique constraint failed. */
 const isUniqueViolation = (error: unknown) => typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
@@ -15,7 +16,11 @@ export interface AuthenticatedUser {
 
 @Injectable()
 export class AuthService {
-  constructor(private readonly prisma: PrismaClient, private readonly audit: AuditService) {}
+  constructor(
+    private readonly prisma: PrismaClient,
+    private readonly audit: AuditService,
+    @Optional() private readonly sessionAudit: SessionAuditGate = new SessionAuditGate(),
+  ) {}
 
   async syncUser(input: {
     externalId: string;
@@ -24,6 +29,8 @@ export class AuthService {
     email?: string;
     roles: string[];
     ipAddress?: string;
+    /** Sign-in session id from the token (sid, session_state or jti): one AUTHENTICATED row per session. */
+    sessionId?: string;
   }): Promise<AuthenticatedUser> {
     // Keycloak can expose the same role through multiple mappings. Keep the
     // persisted role set unique because UserRole uses (userId, role) as its key.
@@ -58,7 +65,11 @@ export class AuthService {
       }
     });
 
-    await this.audit.record({ userId: user.id, action: 'AUTHENTICATED', entityType: 'User', entityId: user.id, ipAddress: input.ipAddress });
+    // PB-1: one AUTHENTICATED row per sign-in session (and client IP), not per request.
+    const sessionKey = SessionAuditGate.sessionKey({ userId: user.id, sessionId: input.sessionId, ipAddress: input.ipAddress });
+    if (await this.sessionAudit.firstInSession(sessionKey)) {
+      await this.audit.record({ userId: user.id, action: 'AUTHENTICATED', entityType: 'User', entityId: user.id, ipAddress: input.ipAddress });
+    }
     return { id: user.id, externalId: user.externalId, username: user.username, roles };
   }
 
