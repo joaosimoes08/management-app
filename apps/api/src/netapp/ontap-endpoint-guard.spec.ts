@@ -12,7 +12,7 @@ const blocked = /ONTAP_ENDPOINT_BLOCKED/;
 
 describe('NetApp endpoint address policy', () => {
   it('blocks loopback, link-local/metadata, unspecified, private, CGNAT and IPv4-embedding IPv6 forms', () => {
-    for (const address of ['127.0.0.1', '169.254.169.254', '0.0.0.0', '10.0.0.5', '172.16.0.1', '192.168.1.1', '100.64.0.1', '::1', '::', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', '64:ff9b::7f00:1', '2002:7f00:1::', '[::1]', 'not-an-ip']) {
+    for (const address of ['127.0.0.1', '169.254.169.254', '0.0.0.0', '10.0.0.5', '172.16.0.1', '192.168.1.1', '100.64.0.1', '::1', '::', 'fe80::1', 'fc00::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', '64:ff9b::7f00:1', '2002:7f00:1::', '::127.0.0.1', '::7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::169.254.169.254', '::ffff:0:a9fe:a9fe', '100::1', '[::1]', '[::7f00:1]', 'not-an-ip']) {
       assert.equal(isNetAppAddressBlocked(address, none), true, address);
     }
   });
@@ -31,7 +31,7 @@ describe('NetApp endpoint address policy', () => {
 
   it('never allows loopback or link-local, even when listed', () => {
     const allowed = netappAllowedCidrs('127.0.0.0/8,169.254.0.0/16,::1/128');
-    for (const address of ['127.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1']) assert.equal(isNetAppAddressBlocked(address, allowed), true, address);
+    for (const address of ['127.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1', '::127.0.0.1', '::7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::ffff:0:169.254.169.254']) assert.equal(isNetAppAddressBlocked(address, allowed), true, address);
   });
 });
 
@@ -87,6 +87,16 @@ describe('guardedOntapFetcher', () => {
     assert.deepEqual(single, [null, '8.8.4.4', 4]);
     const all = await new Promise<unknown[]>((resolve) => lookup('ontap.example', { all: true }, (...args: unknown[]) => resolve(args)));
     assert.deepEqual(all, [null, [{ address: '8.8.4.4', family: 4 }]]);
+  });
+
+  it('opens a fresh connection per request, so a pooled socket never skips the DNS check', async () => {
+    const seen: any[] = [];
+    let resolves = 0;
+    const fetcher = guardedOntapFetcher({ resolver: async () => { resolves += 1; return [{ address: '8.8.4.4', family: 4 }]; }, allowed: none, request: fakeRequest(seen) });
+    await fetcher(new URL('https://ontap.example/api/cluster'), init());
+    await fetcher(new URL('https://ontap.example/api/storage/volumes'), init());
+    assert.equal(resolves, 2);
+    for (const item of seen) assert.equal(item.options.agent, false);
   });
 
   it('refuses non-HTTPS URLs', async () => {

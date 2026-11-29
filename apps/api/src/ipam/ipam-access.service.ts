@@ -132,8 +132,30 @@ export class IpamAccessService {
     const grants = await this.grants(user); if (!grants) return {};
     if (resource === 'site') return { id: { in: [...new Set(grants.map((grant) => grant.siteId))] } };
     const siteIds = this.policy.canUseIpam(user, action) ? this.siteIds(grants, action) : [];
-    if (resource === 'vrf' || resource === 'vlan' || resource === 'subnet' || resource === 'nat') return { siteId: { in: siteIds } };
+    if (resource === 'nat') return natRuleScopeWhere(siteIds);
+    if (resource === 'vrf' || resource === 'vlan' || resource === 'subnet') return { siteId: { in: siteIds } };
     if (resource === 'ip') return { subnet: { siteId: { in: siteIds } } };
     return { ipAddresses: { some: { subnet: { siteId: { in: siteIds } } } } };
   }
+}
+
+/**
+ * List scope for NAT rules, matching `natRuleSiteIds` + `assertNatRule(READ)` used by the detail route: the rule must
+ * reach at least one Site through its 7 references (Site, VRF, source/translated subnet, source/translated IP, device),
+ * and every Site it reaches must be in `siteIds`. A rule with no Site link is not listed for scoped users.
+ */
+export function natRuleScopeWhere(siteIds: string[]) {
+  const inScope = { in: siteIds };
+  return {
+    AND: [
+      { OR: [{ siteId: inScope }, { vrf: { siteId: inScope } }, { sourceSubnet: { siteId: inScope } }, { translatedSubnet: { siteId: inScope } }, { sourceIp: { subnet: { siteId: inScope } } }, { translatedIp: { subnet: { siteId: inScope } } }, { device: { siteId: inScope } }] },
+      { OR: [{ siteId: null }, { siteId: inScope }] },
+      { OR: [{ vrfId: null }, { vrf: { siteId: inScope } }] },
+      { OR: [{ sourceSubnetId: null }, { sourceSubnet: { siteId: null } }, { sourceSubnet: { siteId: inScope } }] },
+      { OR: [{ translatedSubnetId: null }, { translatedSubnet: { siteId: null } }, { translatedSubnet: { siteId: inScope } }] },
+      { OR: [{ sourceIpId: null }, { sourceIp: { subnet: { siteId: null } } }, { sourceIp: { subnet: { siteId: inScope } } }] },
+      { OR: [{ translatedIpId: null }, { translatedIp: { subnet: { siteId: null } } }, { translatedIp: { subnet: { siteId: inScope } } }] },
+      { OR: [{ deviceId: null }, { device: { siteId: null } }, { device: { siteId: inScope } }] },
+    ],
+  };
 }

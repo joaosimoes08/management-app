@@ -6,12 +6,13 @@ import { allowedList, embeddedIpv4, isBlockedAddress } from '../application-link
 
 /**
  * Never reachable from the ONTAP client, even when listed in NETAPP_ALLOWED_CIDRS:
- * unspecified, loopback, link-local (includes cloud metadata 169.254.169.254), multicast and reserved ranges.
+ * unspecified, loopback, link-local (includes cloud metadata 169.254.169.254), multicast, reserved and discard-only
+ * (100::/64) ranges. IPv4-compatible (::/96) and IPv4-translated (::ffff:0:0/96) forms are checked as their IPv4.
  */
 const NEVER_ALLOWED = (() => {
   const list = new BlockList();
   for (const [address, prefix] of [['0.0.0.0', 8], ['127.0.0.0', 8], ['169.254.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]] as const) list.addSubnet(address, prefix, 'ipv4');
-  for (const [address, prefix] of [['::', 128], ['::1', 128], ['fe80::', 10], ['ff00::', 8]] as const) list.addSubnet(address, prefix, 'ipv6');
+  for (const [address, prefix] of [['::', 128], ['::1', 128], ['100::', 64], ['fe80::', 10], ['ff00::', 8]] as const) list.addSubnet(address, prefix, 'ipv6');
   return list;
 })();
 
@@ -69,7 +70,7 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * HTTPS GET for the ONTAP client. Every request resolves the host, rejects any blocked answer and connects to the
+ * HTTPS GET for the ONTAP client. Every request opens its own connection (`agent: false`, no socket reuse), resolves the host, rejects any blocked answer and connects to the
  * address it checked (TLS still verifies the certificate against the host name), so DNS cannot change the target
  * between check and connect. Redirects are never followed: the caller sees the 3xx status.
  */
@@ -84,7 +85,7 @@ export function guardedOntapFetcher(options: { resolver?: OntapResolver; allowed
       if (lookupOptions?.all) callback(null, [pinned]); else callback(null, pinned.address, pinned.family);
     };
     return new Promise<OntapResponse>((resolve, reject) => {
-      const req = send(url, { method: init.method, headers: init.headers, signal: init.signal, lookup: lookup as never }, (response) => {
+      const req = send(url, { method: init.method, headers: init.headers, signal: init.signal, agent: false, lookup: lookup as never }, (response) => {
         const chunks: Buffer[] = [];
         let size = 0;
         response.on('data', (chunk: Buffer) => {
