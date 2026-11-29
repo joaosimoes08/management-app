@@ -292,6 +292,24 @@ test('M1: the subscriber subscribes on a later attempt after Redis was down at b
   sub.unsubscribe();
 });
 
+test('M1: Redis still down at the first retry (status reconnecting) does not wedge the subscriber; it subscribes once Redis is back', async () => {
+  const service = new OperationsService({} as never, {} as never, {} as never, {} as never);
+  const subscribed: string[] = [];
+  // ioredis: the boot connect fails, then the client sits in 'reconnecting' while it retries on its own.
+  const subscriber: any = { status: 'wait', connect: async () => { subscriber.status = 'reconnecting'; throw new Error('ECONNREFUSED'); }, subscribe: async (channel: string) => { subscribed.push(channel); } };
+  (service as any).subscriber = subscriber;
+  await (service as any).ensureSubscribed(); // boot
+  await (service as any).ensureSubscribed(); // first 10 s retry: still reconnecting, nothing to await
+  await (service as any).ensureSubscribed(); // second retry (outage longer than 20 s)
+  assert.equal((service as any).subscribing, undefined, 'a finished attempt must not stay cached');
+  assert.equal((service as any).subscriptionEstablished, false);
+
+  subscriber.status = 'ready'; // Redis is back; the 'ready' handler calls ensureSubscribed()
+  await (service as any).ensureSubscribed();
+  assert.equal((service as any).subscriptionEstablished, true);
+  assert.deepEqual(subscribed, ['mgmt:operations:events']);
+});
+
 // ── AF-F7: event payload contract ─────────────────────────────────────────────────────────────────────────────────
 test('AF-F7: every alert event carries change, severity, title, alertId and a link path', async () => {
   const { service, events } = setup();

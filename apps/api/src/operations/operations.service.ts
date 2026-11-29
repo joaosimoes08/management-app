@@ -87,7 +87,10 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     if (this.subscriptionEstablished || !this.subscriber) return;
     if (this.subscribing) return this.subscribing;
     const subscriber = this.subscriber;
-    this.subscribing = (async () => {
+    // The attempt can finish synchronously (e.g. status 'reconnecting': nothing to await), so it must not clear
+    // `subscribing` itself: that would run before the assignment below and leave a settled promise in place forever.
+    // The clear is chained instead (always a later microtask) and only drops this attempt.
+    const attempt = (async () => {
       try {
         if (subscriber.status === 'wait' || subscriber.status === 'end' || subscriber.status === 'close') await subscriber.connect();
         if (subscriber.status !== 'ready') return;
@@ -96,9 +99,10 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
         this.subscriberReady = subscriber.status === 'ready';
         if (this.subscribeRetry) { clearInterval(this.subscribeRetry); this.subscribeRetry = undefined; }
       } catch { this.subscriberReady = false; /* PostgreSQL remains the source of truth; clients poll until this works. */ }
-      finally { this.subscribing = undefined; }
     })();
-    return this.subscribing;
+    const pending: Promise<void> = attempt.finally(() => { if (this.subscribing === pending) this.subscribing = undefined; });
+    this.subscribing = pending;
+    return pending;
   }
 
   constructor(
