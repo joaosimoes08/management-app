@@ -64,6 +64,16 @@ describe('AppHeader persistent Next Steps alert', () => {
     expect(view.container.querySelector('.alert-todo-dot')).not.toBeNull();
   });
 
+  it('colours the bell badge by the most severe alert it counts, HIGH included', async () => {
+    mocks.hasRole.mockReturnValue(false);
+    mocks.load.mockReturnValue(undefined);
+    const alertOf = (id: string, severity: string) => ({ id, severity, title: id, detail: 'x', href: '/alertas', occurredAt: '2026-11-20T00:00:00.000Z' });
+    mocks.apiFetch.mockResolvedValue({ ...state, alerts: [alertOf('h1', 'HIGH'), alertOf('w1', 'WARNING'), alertOf('i1', 'INFO')] });
+    render(<AppHeader onOpenSidebar={vi.fn()} onOpenGlobalSearch={vi.fn()} />);
+    const bell = await screen.findByRole('button', { name: '3 alertas ativos' });
+    expect(bell.querySelector('.alert-count')).toHaveAttribute('data-severity', 'high');
+  });
+
   it('keeps the reminder behind the same IPAM roles as the former sidebar action', async () => {
     mocks.hasRole.mockReturnValue(false);
     mocks.apiFetch.mockResolvedValue(state);
@@ -142,7 +152,7 @@ describe('AppHeader topbar state requests', () => {
   it('shares one request when the events fallback poll and the first load ask together', async () => {
     let options: Options = {};
     mocks.hasRole.mockReturnValue(false);
-    mocks.load.mockImplementation((value: Options) => { options = value; });
+    mocks.load.mockImplementation((value: Options) => { if (value.fallback) options = value; }); // the topbar subscriber, not the pop-up one
     let release!: (value: unknown) => void;
     mocks.apiFetch.mockReturnValue(new Promise((resolve) => { release = resolve; }));
     render(<AppHeader onOpenSidebar={vi.fn()} onOpenGlobalSearch={vi.fn()} />);
@@ -159,7 +169,7 @@ describe('AppHeader topbar state requests', () => {
   it('still asks again after an operational event while an older request is in flight', async () => {
     let options: Options = {};
     mocks.hasRole.mockReturnValue(false);
-    mocks.load.mockImplementation((value: Options) => { options = value; });
+    mocks.load.mockImplementation((value: Options) => { if (value.fallback) options = value; }); // the topbar subscriber, not the pop-up one
     mocks.apiFetch.mockReturnValueOnce(new Promise(() => undefined)).mockResolvedValue(state);
     render(<AppHeader onOpenSidebar={vi.fn()} onOpenGlobalSearch={vi.fn()} />);
     options.onEvent?.({ data: { alertId: 'a1' } });
@@ -169,7 +179,7 @@ describe('AppHeader topbar state requests', () => {
   it('shares a request in flight when notifications change, then lets an event replace it so its late answer never shows', async () => {
     let options: Options = {};
     mocks.hasRole.mockReturnValue(false);
-    mocks.load.mockImplementation((value: Options) => { options = value; });
+    mocks.load.mockImplementation((value: Options) => { if (value.fallback) options = value; }); // the topbar subscriber, not the pop-up one
     let releaseEarlier!: (value: unknown) => void;
     mocks.apiFetch.mockResolvedValueOnce({ ...state, notificationUnreadCount: 1 })
       .mockReturnValueOnce(new Promise((resolve) => { releaseEarlier = resolve; }))

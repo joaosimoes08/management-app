@@ -22,7 +22,9 @@ export interface UseTopbarStateOptions {
  * Topbar state (alerts, notifications, running processes) for the header bell. One refresh path:
  * loads on mount, then reloads on each real operational event (heartbeats are ignored) while the event
  * stream is up, and on the stream's own 30 s fallback poll while it is down (paused in hidden tabs).
- * A local notification change also reloads. An idle minute with the stream up makes no request.
+ * A stream that goes silent (no event, no heartbeat for STREAM_STALL_MS) counts as down: the fallback
+ * reloads once and the stream reconnects. A local notification change also reloads. An idle minute with
+ * the stream up (heartbeats only) makes no request.
  * A failed request yields the unavailable state rather than an error.
  */
 export function useTopbarState({ onAlertEvent }: UseTopbarStateOptions = {}): TopbarState {

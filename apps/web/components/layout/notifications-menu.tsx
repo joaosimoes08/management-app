@@ -3,8 +3,9 @@
 import { useEscapeClose } from '@/components/ui/use-escape-close';
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Activity, AlertTriangle, Bell, CheckCircle2, ChevronRight, ListChecks, X } from 'lucide-react';
-import { isMissingConfigAlert } from './topbar-state';
+import { isMissingConfigAlert, topbarBadgeSeverity } from './topbar-state';
 import { useTopbarState } from './use-topbar-state';
+import { useAlertPopups } from './use-alert-popups';
 import { readAllOperationalAlerts } from '@/features/operations/api';
 import { useI18n } from '@/lib/i18n';
 import { useAuth } from '@/lib/auth';
@@ -42,6 +43,8 @@ export function NotificationsMenu() {
 
   // An operational event about an alert shows it again even if it was cleared here.
   const topbarState = useTopbarState({ onAlertEvent: (alertId) => setDismissedAlertIds((current) => { const next = new Set(current); next.delete(alertId); return next; }) });
+  // A new HIGH or CRITICAL alert also pops up as a toast.
+  useAlertPopups(topbarState);
 
   const nextStepsAlert = ['ADMIN', 'NETWORK_OPERATOR', 'AUDITOR', 'READ_ONLY'].some(hasRole) ? {
     id: 'next-steps-ipam-setup', severity: 'INFO' as const, title: t('shell.nextSteps'),
@@ -57,7 +60,7 @@ export function NotificationsMenu() {
     ? visibleAlerts.length
     : topbarState.notificationUnreadCount + visibleAlerts.filter((alert) => !alert.id.startsWith('notification-')).length;
   // The badge takes the colour of the most severe alert it counts; neutral when only info or notifications.
-  const badgeSeverity = visibleAlerts.some((alert) => alert.severity === 'CRITICAL') ? 'critical' : visibleAlerts.some((alert) => alert.severity === 'WARNING') ? 'warning' : 'neutral';
+  const badgeSeverity = topbarBadgeSeverity(visibleAlerts);
   const activeAlertsLabel = ui('topbar.activeAlerts', undefined, { count: alertCount });
   const bellLabel = todos.length ? ui('topbar.bellWithTodos', undefined, { alerts: activeAlertsLabel, todos: ui('topbar.setupTaskCount', undefined, { count: todos.length }) }) : activeAlertsLabel;
   const openAlert = (event: ReactMouseEvent<HTMLAnchorElement>, id: string, href: string) => {

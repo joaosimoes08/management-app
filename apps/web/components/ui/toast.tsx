@@ -39,6 +39,8 @@ type ToastContextValue = {
   warning: (operation: string, message: string, duration?: number) => number;
   error: (operation: string, message: string, duration?: number) => number;
   dismiss: (id: number) => void;
+  /** Whether the toast with this id is still on screen (or folded under "+N more"). */
+  isOpen: (id: number) => boolean;
 };
 
 const ToastContext = createContext<ToastContextValue | undefined>(undefined);
@@ -132,7 +134,8 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     return id;
   }, [arm, commit]);
   const make = useCallback((kind: Exclude<ToastKind, 'alert'>) => (operation: string, message: string, duration?: number) => notify({ kind, operation, message, duration }), [notify]);
-  const value = useMemo(() => ({ notify, info: make('info'), success: make('success'), warning: make('warning'), error: make('error'), dismiss }), [dismiss, make, notify]);
+  const isOpen = useCallback((id: number) => toastsRef.current.some((toast) => toast.id === id), []);
+  const value = useMemo(() => ({ notify, info: make('info'), success: make('success'), warning: make('warning'), error: make('error'), dismiss, isOpen }), [dismiss, isOpen, make, notify]);
 
   const onKeyDown = (event: ReactKeyboardEvent) => {
     if (event.key !== 'Escape' || !toasts.length) return;

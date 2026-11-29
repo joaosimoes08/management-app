@@ -20,6 +20,13 @@ type Stream = { listeners: Set<Listener>; state: StreamState; error: Error | nul
 const streams = new Map<string, Stream>();
 
 /**
+ * A connected stream that delivers nothing (no event, no heartbeat; the API sends one every 15 s) for
+ * this long is treated as dead: the connection is dropped, which marks the stream down (each subscriber
+ * polls its fallback once) and reconnects; the reconnect's snapshot catches up on anything missed.
+ */
+export const STREAM_STALL_MS = 60_000;
+
+/**
  * Reconnect delay: 1, 2, 4… up to 30 s, each drawn from its upper half so tabs that lost the stream
  * together (an API restart) do not all reconnect in the same second. The snapshot sent on connect
  * catches up on anything missed meanwhile.
@@ -44,16 +51,27 @@ function openStream(path: string): Stream {
   };
   const connect = async () => {
     let response: Awaited<ReturnType<typeof openOperationalEventStream>>;
+    // One controller per connection, so a stalled connection can be dropped without closing the stream.
+    const connection = new AbortController();
+    const onClose = () => connection.abort();
+    stream.controller.signal.addEventListener('abort', onClose, { once: true });
     try {
-      response = await openOperationalEventStream(path, stream.controller.signal);
-    } catch (reason) { fail(reason, translateMessage(getFormatLocale(), 'operations.events.sseUnavailable')); return; }
+      response = await openOperationalEventStream(path, connection.signal);
+    } catch (reason) { stream.controller.signal.removeEventListener('abort', onClose); fail(reason, translateMessage(getFormatLocale(), 'operations.events.sseUnavailable')); return; }
     if (stream.closed) return;
     setState(stream, 'up', null);
     const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+    let stallTimer: number | undefined;
+    const watch = () => {
+      if (stallTimer !== undefined) window.clearTimeout(stallTimer);
+      stallTimer = window.setTimeout(() => { stallTimer = undefined; connection.abort(); void reader.cancel().catch(() => undefined); }, STREAM_STALL_MS);
+    };
+    watch();
     try {
       while (!stream.closed) {
         const chunk = await reader.read();
         if (chunk.done) throw new Error('SSE desligado.');
+        watch();
         buffer += decoder.decode(chunk.value, { stream: true });
         const records = buffer.split(/\r?\n\r?\n/); buffer = records.pop() ?? '';
         records.flatMap(parseSseChunk).forEach((event) => {
@@ -63,7 +81,11 @@ function openStream(path: string): Stream {
         });
       }
     } catch (reason) { fail(reason, 'SSE desligado.'); }
-    finally { reader.releaseLock(); }
+    finally {
+      if (stallTimer !== undefined) window.clearTimeout(stallTimer);
+      stream.controller.signal.removeEventListener('abort', onClose);
+      reader.releaseLock();
+    }
   };
   streams.set(path, stream);
   void connect();

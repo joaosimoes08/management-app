@@ -1,7 +1,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setApiTokenProvider } from '@/lib/api/client';
-import { openOperationalStreamCount, reconnectDelay, useOperationalEvents } from './use-operational-events';
+import { openOperationalStreamCount, reconnectDelay, STREAM_STALL_MS, useOperationalEvents } from './use-operational-events';
 
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ authenticated: true }) }));
 vi.mock('@/lib/runtime-config', () => ({ getPublicRuntimeConfig: () => ({ apiUrl: 'http://api' }) }));
@@ -95,5 +95,33 @@ describe('useOperationalEvents', () => {
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     expect(fallback.mock.calls.length).toBe(hiddenCalls + 1);
     view.unmount();
+  });
+  it('drops a stream that goes silent for the stall window, polls the fallback once and reconnects; heartbeats keep it alive', async () => {
+    // The stall window runs in 60 ms and the first reconnect at once; every other timer keeps its delay.
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const realSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, 'setTimeout').mockImplementation(((handler: () => void, delay?: number) => realSetTimeout(handler, delay === STREAM_STALL_MS ? 60 : delay === reconnectDelay(0) ? 0 : delay)) as typeof window.setTimeout);
+    const fallback = vi.fn().mockResolvedValue('ok');
+    const events: string[] = [];
+    function Watcher() { useOperationalEvents({ fallback, onEvent: (event) => events.push(event.event) }); return null; }
+    const view = render(<Watcher />);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    // Heartbeats every 30 ms for 150 ms: the stream is alive, nothing is polled or reopened.
+    for (let beat = 0; beat < 5; beat += 1) {
+      await act(async () => { push('event: heartbeat\ndata: {"pubSubAvailable":true}\n\n'); await new Promise((resolve) => setTimeout(resolve, 30)); });
+    }
+    expect(events.filter((name) => name === 'heartbeat')).toHaveLength(5);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fallback).not.toHaveBeenCalled();
+    // Then silence: after the stall window the connection is dropped, the fallback runs once and the stream reopens.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    // The new connection answers at once, so it is not dropped in turn.
+    await act(async () => { push('event: heartbeat\ndata: {"pubSubAvailable":true}\n\n'); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(openOperationalStreamCount()).toBe(1);
+    view.unmount();
+    expect(openOperationalStreamCount()).toBe(0);
   });
 });

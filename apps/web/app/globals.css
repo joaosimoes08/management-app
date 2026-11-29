@@ -1483,6 +1483,7 @@ html:not([lang='pt-PT']) .environment-trigger.operational::after { content:'· S
 .alerts-trigger { width:40px; height:40px; }
 .alert-count { position:absolute; top:-4px; right:-4px; display:grid; place-items:center; min-width:18px; height:18px; padding:0 4px; color:var(--t-panel,#fff); border:2px solid var(--t-panel,#fff); border-radius:9px; background:var(--t-text-3,#57667c); font:700 10px/1 'DM Mono',monospace; }
 .alert-count[data-severity='critical'] { background:var(--t-red-text,#a14c41); }
+.alert-count[data-severity='high'] { background:var(--t-orange-text,#a3460f); }
 .alert-count[data-severity='warning'] { background:var(--t-amber-text,#946528); }
 .topbar-popover { position:absolute; z-index:80; top:calc(100% + 10px); right:0; overflow:hidden; color:var(--t-text,#2b272b); border:1px solid var(--line); border-radius:14px; background:var(--t-panel,#fff); box-shadow:0 20px 55px rgba(26,21,25,.16); }
 .status-popover { width:300px; }
