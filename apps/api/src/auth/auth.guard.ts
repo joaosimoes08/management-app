@@ -1,6 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { JWTVerifyGetKey } from 'jose';
+import { JWTPayload, JWTVerifyGetKey } from 'jose';
 import { IS_PUBLIC_KEY } from './public.decorator';
 import { AuthService } from './auth.service';
 import { oidcVerifierConfigFromEnv, realmRoles, verifyBearerToken } from './oidc-token';
@@ -30,7 +30,14 @@ export class AuthGuard implements CanActivate {
       email: typeof payload.email === 'string' ? payload.email : undefined,
       roles: realmRoles(payload),
       ipAddress: request.ip,
+      sessionId: sessionIdOf(payload),
     });
     return true;
   }
+}
+
+/** Keycloak puts the sign-in session in `sid` (older versions: `session_state`); `jti` identifies one token. */
+export function sessionIdOf(payload: JWTPayload): string | undefined {
+  for (const claim of [payload.sid, payload.session_state, payload.jti]) if (typeof claim === 'string' && claim) return claim;
+  return undefined;
 }
