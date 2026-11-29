@@ -22,10 +22,19 @@ export const ALERT_BACKFILL_MS = 5 * 60_000;
 /** Only these get a pop-up; WARNING and INFO only update the bell. */
 const POPUP_SEVERITIES: readonly ToastSeverity[] = ['CRITICAL', 'HIGH'];
 const severityRank: Record<ToastSeverity, number> = { CRITICAL: 0, HIGH: 1, WARNING: 2 };
+/** Rank of any alert severity, most severe first; unknown values rank lowest. */
+const eventRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, WARNING: 2, INFO: 3 };
+const rankOf = (severity: unknown) => (typeof severity === 'string' ? eventRank[severity.toUpperCase()] : undefined) ?? Number.POSITIVE_INFINITY;
 const BURST_KEY = 'alert-burst';
 
 const isPopupSeverity = (severity: string): severity is ToastSeverity => (POPUP_SEVERITIES as readonly string[]).includes(severity);
 const alertIdOf = (event: OperationEvent) => (event.data as { alertId?: unknown } | null)?.alertId;
+/** An event whose severity rose (the API sends previousSeverity only when it changed) to HIGH or CRITICAL. */
+const isEscalation = (event: OperationEvent) => {
+  const data = event.data as { severity?: unknown; previousSeverity?: unknown } | null;
+  if (!data || data.previousSeverity === undefined || typeof data.severity !== 'string' || !isPopupSeverity(data.severity.toUpperCase())) return false;
+  return rankOf(data.severity) < rankOf(data.previousSeverity);
+};
 
 /**
  * Pop-up for a new HIGH or CRITICAL alert, from the `alert.upserted` events on the shared operations
@@ -36,6 +45,11 @@ const alertIdOf = (event: OperationEvent) => (event.data as { alertId?: unknown 
  *   that load has not succeeded. "Began" is the earlier of firstOccurredAt and lastOccurredAt, so a group alert
  *   opened now for traps received earlier counts from those traps.
  * - A backfill (recorded more than ALERT_BACKFILL_MS after its latest occurrence, such as the trap regroup) never pops.
+ * - An escalation counts as new: an OPEN alert whose severity rises to HIGH or CRITICAL (an event with a less severe
+ *   previousSeverity, normally `alert.updated` since #253) pops up even if it was already decided or its toast closed,
+ *   and regardless of the load-time and backfill rules. A toast for it that is still open is upgraded in place (new
+ *   severity and colour; CRITICAL then stays until closed). Other `alert.updated` events (same severity, a drop,
+ *   workflow changes) do nothing.
  * - CRITICAL stays until closed (the toast kind's rule); the toast stack shows at most three.
  * - More than three new alerts within 5 s fold into one "More new alerts" toast (×N) linking to /alertas.
  */
@@ -84,10 +98,28 @@ export function useAlertPopups(topbarState: TopbarState) {
     decided.current.set(alert.id, { toastId: toasts.notify(input), input });
   }, []);
 
+  const escalate = useCallback((alertId: string) => {
+    getOperationalAlert(alertId).then((alert) => {
+      const toasts = latest.current.toast;
+      const severity = alert.severity.toUpperCase();
+      if (!toasts || alert.status !== 'OPEN' || !isPopupSeverity(severity)) return;
+      const shown = decided.current.get(alertId);
+      if (shown && toasts.isOpen(shown.toastId)) {
+        // Upgrade the open toast in place: same dedupe key, so it stays one toast with the new severity and duration.
+        const input: ToastInput = { ...shown.input, severity, severityLabel: severityName(severity, latest.current.ui), operation: localizeServerText(latest.current.ui, alert.title), ...(alert.detail ? { message: localizeServerText(latest.current.ui, alert.detail) } : {}) };
+        decided.current.set(alertId, { toastId: toasts.notify(input), input });
+        return;
+      }
+      show(alert, severity);
+    }).catch(() => undefined /* the bell still has it */);
+  }, [show]);
+
   const onEvent = useCallback((event: OperationEvent) => {
-    if (event.event !== 'alert.upserted') return;
+    if (event.event !== 'alert.upserted' && event.event !== 'alert.updated') return;
     const alertId = alertIdOf(event);
     if (typeof alertId !== 'string' || !alertId || since.current === undefined || !latest.current.toast) return;
+    if (isEscalation(event)) { escalate(alertId); return; }
+    if (event.event !== 'alert.upserted') return;
     if (decided.current.has(alertId)) {
       // The same alert again: fold into its toast while that is open, otherwise stay quiet.
       const shown = decided.current.get(alertId);
@@ -104,10 +136,11 @@ export function useAlertPopups(topbarState: TopbarState) {
       const began = times.length ? Math.min(...times) : Number.NaN;
       const backfill = Number.isFinite(first) && Number.isFinite(last) && first - last > ALERT_BACKFILL_MS;
       const severity = alert.severity.toUpperCase();
+      if (decided.current.has(alertId)) return; // an escalation decided it meanwhile
       if (alert.status !== 'OPEN' || !isPopupSeverity(severity) || !Number.isFinite(began) || began < loadedSince || backfill) { decided.current.set(alertId, null); return; }
       show(alert, severity);
     }).catch(() => undefined /* not decided: a later event for this alert tries again */).finally(() => loading.current.delete(alertId));
-  }, [show]);
+  }, [escalate, show]);
 
   useOperationalEvents({ onEvent });
 }

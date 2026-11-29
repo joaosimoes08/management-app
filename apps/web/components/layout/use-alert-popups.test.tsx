@@ -22,7 +22,9 @@ const alerts = new Map<string, AlertDetail>();
 function Popups({ state }: { state: TopbarState }) { useAlertPopups(state); return null; }
 const renderPopups = (state: TopbarState = loaded) => render(<ToastProvider><Popups state={state} /></ToastProvider>);
 const cards = () => [...document.querySelectorAll<HTMLElement>('.toast')];
-const emit = async (event: string, alertId?: string) => { await act(async () => { mocks.onEvent?.({ event, data: alertId ? { alertId, type: event } : {} }); await Promise.resolve(); await Promise.resolve(); }); };
+const emit = async (event: string, alertId?: string, extra: Record<string, unknown> = {}) => { await act(async () => { mocks.onEvent?.({ event, data: alertId ? { alertId, type: event, ...extra } : {} }); await Promise.resolve(); await Promise.resolve(); }); };
+/** An `alert.updated` as the API sends it (#253): previousSeverity only when the severity changed. */
+const update = (id: string, severity: string, previousSeverity?: string) => emit('alert.updated', id, { change: 'updated', status: 'OPEN', severity, ...(previousSeverity ? { previousSeverity } : {}) });
 
 beforeEach(() => {
   alerts.clear();
@@ -93,7 +95,7 @@ describe('useAlertPopups', () => {
     expect(cards()).toHaveLength(1);
   });
 
-  it('ignores heartbeats, snapshots and alert updates', async () => {
+  it('ignores heartbeats, snapshots and alert updates without an escalation', async () => {
     alerts.set('a1', alert('a1'));
     renderPopups();
     await emit('heartbeat');
@@ -144,5 +146,77 @@ describe('useAlertPopups', () => {
     await emit('alert.upserted', 'a4');
     expect(cards().map((card) => card.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Equipamento a4 inacessível')]));
     expect(document.body).not.toHaveTextContent('Mais alertas novos');
+  });
+  describe('escalation counts as new', () => {
+    it('pops up a WARNING alert that rises to HIGH, even though it was decided at WARNING', async () => {
+      alerts.set('a1', alert('a1', { severity: 'WARNING' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      expect(cards()).toHaveLength(0);
+      alerts.set('a1', alert('a1', { severity: 'HIGH' }));
+      await update('a1', 'HIGH', 'WARNING');
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'HIGH');
+    });
+
+    it('pops up an escalation of an alert that began before the page loaded', async () => {
+      alerts.set('old', alert('old', { severity: 'CRITICAL', firstOccurredAt: '2026-11-28T20:00:00.000Z', lastOccurredAt: '2026-11-28T20:00:00.000Z' }));
+      renderPopups();
+      await update('old', 'CRITICAL', 'WARNING');
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+    });
+
+    it('upgrades an open HIGH toast to CRITICAL in place, and it then stays until closed', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      alerts.set('a1', alert('a1', { severity: 'HIGH' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      expect(cards()[0]).not.toHaveAttribute('data-sticky');
+      alerts.set('a1', alert('a1', { severity: 'CRITICAL' }));
+      await update('a1', 'CRITICAL', 'HIGH');
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+      expect(cards()[0]).toHaveAttribute('data-sticky');
+      // Past the HIGH timeout (30 s) it is still there.
+      await act(async () => { vi.advanceTimersByTime(60_000); });
+      expect(cards()).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Fechar notificação' }));
+      expect(cards()).toHaveLength(0);
+    });
+
+    it('pops up again when a closed HIGH alert becomes CRITICAL', async () => {
+      alerts.set('a1', alert('a1', { severity: 'HIGH' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      fireEvent.click(screen.getByRole('button', { name: 'Fechar notificação' }));
+      expect(cards()).toHaveLength(0);
+      alerts.set('a1', alert('a1', { severity: 'CRITICAL' }));
+      await update('a1', 'CRITICAL', 'HIGH');
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+    });
+
+    it('does nothing new for an alert.updated at the same severity', async () => {
+      alerts.set('a1', alert('a1', { severity: 'HIGH' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      await update('a1', 'HIGH');
+      expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0].querySelector('.toast-repeat')).toBeNull();
+    });
+
+    it('does nothing when the severity goes down', async () => {
+      alerts.set('a1', alert('a1', { severity: 'HIGH' }));
+      alerts.set('a2', alert('a2', { severity: 'HIGH' }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      fireEvent.click(screen.getByRole('button', { name: 'Fechar notificação' }));
+      await update('a1', 'HIGH', 'CRITICAL');
+      await update('a2', 'WARNING', 'HIGH');
+      expect(mocks.getAlert).toHaveBeenCalledTimes(1);
+      expect(cards()).toHaveLength(0);
+    });
   });
 });
