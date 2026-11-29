@@ -12,7 +12,7 @@ function checksFor(t: ThemeTokens): ContrastCheck[] {
   const add = (group: ContrastCheck['group'], label: string, foreground: string, background: string, minimum: number) => list.push({ group, label, foreground, background, minimum });
   for (const surface of ['canvas', 'panel', 'panel-2', 'panel-3']) add('text', `text on ${surface}`, t.text, t[surface], AA_TEXT);
   for (const surface of ['panel', 'panel-2', 'panel-3']) add('muted', `muted text on ${surface}`, t['text-3'], t[surface], AA_TEXT);
-  for (const hue of ['red', 'amber', 'green', 'blue', 'violet']) {
+  for (const hue of ['red', 'orange', 'amber', 'green', 'blue', 'violet']) {
     add('status', `${hue} text on panel`, t[`${hue}-text`], t.panel, AA_TEXT);
     add('status', `${hue} text on ${hue} soft`, t[`${hue}-text`], t[`${hue}-soft`], AA_TEXT);
   }

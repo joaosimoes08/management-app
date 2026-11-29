@@ -8,7 +8,7 @@ import { translateMessage } from '@/lib/i18n/i18n';
 
 type StreamState = 'connecting' | 'up' | 'down';
 type Listener = { event: (event: OperationEvent) => void; state: (state: StreamState, error: Error | null) => void };
-type Stream = { listeners: Set<Listener>; state: StreamState; error: Error | null; controller: AbortController; reconnectTimer?: number; closed: boolean };
+type Stream = { listeners: Set<Listener>; state: StreamState; error: Error | null; controller: AbortController; reconnectTimer?: number; attempts: number; closed: boolean };
 
 /**
  * One event stream per API path, shared by every subscriber on the page (header bell,
@@ -19,30 +19,59 @@ type Stream = { listeners: Set<Listener>; state: StreamState; error: Error | nul
  */
 const streams = new Map<string, Stream>();
 
+/**
+ * A connected stream that delivers nothing (no event, no heartbeat; the API sends one every 15 s) for
+ * this long is treated as dead: the connection is dropped, which marks the stream down (each subscriber
+ * polls its fallback once) and reconnects; the reconnect's snapshot catches up on anything missed.
+ */
+export const STREAM_STALL_MS = 60_000;
+
+/**
+ * Reconnect delay: 1, 2, 4… up to 30 s, each drawn from its upper half so tabs that lost the stream
+ * together (an API restart) do not all reconnect in the same second. The snapshot sent on connect
+ * catches up on anything missed meanwhile.
+ */
+export function reconnectDelay(attempt: number, random = Math.random) {
+  const ceiling = Math.min(30_000, 1_000 * 2 ** attempt);
+  return Math.round(ceiling / 2 + random() * (ceiling / 2));
+}
+
 function setState(stream: Stream, state: StreamState, error: Error | null) {
   stream.state = state; stream.error = error;
+  if (state === 'up') stream.attempts = 0;
   for (const listener of [...stream.listeners]) listener.state(state, error);
 }
 
 function openStream(path: string): Stream {
-  const stream: Stream = { listeners: new Set(), state: 'connecting', error: null, controller: new AbortController(), closed: false };
+  const stream: Stream = { listeners: new Set(), state: 'connecting', error: null, controller: new AbortController(), attempts: 0, closed: false };
   const fail = (reason: unknown, fallback: string) => {
     if (stream.closed || stream.controller.signal.aborted) return;
     setState(stream, 'down', reason instanceof Error ? reason : new Error(fallback));
-    if (stream.reconnectTimer === undefined) stream.reconnectTimer = window.setTimeout(() => { stream.reconnectTimer = undefined; void connect(); }, 5_000);
+    if (stream.reconnectTimer === undefined) stream.reconnectTimer = window.setTimeout(() => { stream.reconnectTimer = undefined; void connect(); }, reconnectDelay(stream.attempts++));
   };
   const connect = async () => {
     let response: Awaited<ReturnType<typeof openOperationalEventStream>>;
+    // One controller per connection, so a stalled connection can be dropped without closing the stream.
+    const connection = new AbortController();
+    const onClose = () => connection.abort();
+    stream.controller.signal.addEventListener('abort', onClose, { once: true });
     try {
-      response = await openOperationalEventStream(path, stream.controller.signal);
-    } catch (reason) { fail(reason, translateMessage(getFormatLocale(), 'operations.events.sseUnavailable')); return; }
+      response = await openOperationalEventStream(path, connection.signal);
+    } catch (reason) { stream.controller.signal.removeEventListener('abort', onClose); fail(reason, translateMessage(getFormatLocale(), 'operations.events.sseUnavailable')); return; }
     if (stream.closed) return;
     setState(stream, 'up', null);
     const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+    let stallTimer: number | undefined;
+    const watch = () => {
+      if (stallTimer !== undefined) window.clearTimeout(stallTimer);
+      stallTimer = window.setTimeout(() => { stallTimer = undefined; connection.abort(); void reader.cancel().catch(() => undefined); }, STREAM_STALL_MS);
+    };
+    watch();
     try {
       while (!stream.closed) {
         const chunk = await reader.read();
         if (chunk.done) throw new Error('SSE desligado.');
+        watch();
         buffer += decoder.decode(chunk.value, { stream: true });
         const records = buffer.split(/\r?\n\r?\n/); buffer = records.pop() ?? '';
         records.flatMap(parseSseChunk).forEach((event) => {
@@ -52,7 +81,11 @@ function openStream(path: string): Stream {
         });
       }
     } catch (reason) { fail(reason, 'SSE desligado.'); }
-    finally { reader.releaseLock(); }
+    finally {
+      if (stallTimer !== undefined) window.clearTimeout(stallTimer);
+      stream.controller.signal.removeEventListener('abort', onClose);
+      reader.releaseLock();
+    }
   };
   streams.set(path, stream);
   void connect();
@@ -87,17 +120,22 @@ export function useOperationalEvents<T>({ url = '/api/v1/operations/events', fal
     let disposed = false; let timer: number | undefined; let polling = false; const controller = new AbortController();
     // Each subscriber polls its own fallback while the shared stream is down.
     const poll = async () => { if (!fallbackRef.current || disposed || polling) return; polling = true; try { setData(await fallbackRef.current(controller.signal)); setError(null); } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason : new Error(translateMessage(getFormatLocale(), 'operations.events.refreshFailed'))); } finally { polling = false; } };
-    const startPolling = () => { if (timer === undefined) { void poll(); timer = window.setInterval(() => void poll(), intervalMs); } };
+    // The fallback poll runs only while the stream is down and the tab is visible; showing the tab
+    // again polls once at once to catch up. The stream itself stays open while hidden.
+    let down = false;
+    const startPolling = () => { if (timer === undefined && document.visibilityState !== 'hidden') { void poll(); timer = window.setInterval(() => void poll(), intervalMs); } };
     const stopPolling = () => { if (timer !== undefined) { window.clearInterval(timer); timer = undefined; } };
+    const onVisibility = () => { if (document.visibilityState === 'hidden') stopPolling(); else if (down) startPolling(); };
+    document.addEventListener('visibilitychange', onVisibility);
     const unsubscribe = subscribe(url, {
       event: (event) => { if (!disposed) onEventRef.current?.(event); },
       state: (state, reason) => {
         if (disposed) return;
-        if (state === 'up') { setConnected(true); setError(null); stopPolling(); }
-        else if (state === 'down') { setConnected(false); if (reason) setError(reason); startPolling(); }
+        if (state === 'up') { down = false; setConnected(true); setError(null); stopPolling(); }
+        else if (state === 'down') { down = true; setConnected(false); if (reason) setError(reason); startPolling(); }
       },
     });
-    return () => { disposed = true; controller.abort(); stopPolling(); unsubscribe(); };
+    return () => { disposed = true; controller.abort(); stopPolling(); document.removeEventListener('visibilitychange', onVisibility); unsubscribe(); };
   }, [authenticated, url, intervalMs]);
   return { data, connected, error };
 }
