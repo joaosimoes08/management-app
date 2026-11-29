@@ -2484,7 +2484,7 @@ test('Step 31 email: ADMIN SMTP settings start off, keep the password encrypted 
   assert.equal((await request('PUT', `${root}/EMAIL/GROUP_ALERTS`, 'qa-admin', { enabled: true, recipients: ['noc@example.pt'] })).statusCode, 409, 'group alerts need the SMTP server first');
 
   // Loopback, link-local (cloud metadata) and unspecified hosts are refused; private on-prem relays are allowed.
-  for (const host of ['127.0.0.1', '169.254.169.254', '::1', '0.0.0.0', '::ffff:127.0.0.1', 'localhost']) {
+  for (const host of ['127.0.0.1', '169.254.169.254', '::1', '0.0.0.0', '::ffff:127.0.0.1', '::ffff:0:127.0.0.1', '64:ff9b::7f00:1', '2002:7f00:1::', 'localhost']) {
     const refused = await request('PUT', `${root}/EMAIL/USER_NOTIFICATIONS`, 'qa-admin', { enabled: false, smtp: { ...SMTP_BODY, host } });
     assert.deepEqual([refused.statusCode, json(refused).code], [400, 'SMTP_HOST_NOT_ALLOWED'], host);
   }
