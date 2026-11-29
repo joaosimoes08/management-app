@@ -3,6 +3,7 @@ import { AuditService } from '../audit/audit.service';
 import { ApplicationRole, isApplicationRole } from '../auth/roles';
 import { AuthenticatedUser } from '../auth/auth.service';
 import { UpdateDirectoryFederationDto } from './dto';
+import { allowsDevFallback, isPlaceholderSecret, isProductionLike } from '../common/runtime-secrets';
 
 type KeycloakUser = { id: string; username?: string; firstName?: string; lastName?: string; email?: string; enabled?: boolean; serviceAccountClientId?: string };
 type KeycloakRole = { id: string; name: string; description?: string; composite?: boolean; clientRole?: boolean };
@@ -12,11 +13,17 @@ type KeycloakComponent = { id?: string; name: string; providerId: string; provid
 export class KeycloakAdminService {
   constructor(private readonly audit: AuditService) {}
   private tokenCache?: { value: string; expiresAt: number };
-  private get baseUrl() { return (process.env.KEYCLOAK_ADMIN_URL ?? (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8080')).replace(/\/$/, ''); }
+  // Dev defaults only under NODE_ENV=development/test, or with NODE_ENV unset while also targeting the local default
+  // Keycloak (KEYCLOAK_ADMIN_URL unset), so the dev secret can only ever be sent to http://localhost:8080.
+  private get devFallback() { return allowsDevFallback(process.env, { localTarget: !process.env.KEYCLOAK_ADMIN_URL }); }
+  private get baseUrl() { return (process.env.KEYCLOAK_ADMIN_URL ?? (this.devFallback ? 'http://localhost:8080' : '')).replace(/\/$/, ''); }
   private get realm() { return process.env.KEYCLOAK_ADMIN_REALM ?? 'COCiber'; }
-  private get clientId() { return process.env.KEYCLOAK_ADMIN_CLIENT_ID ?? (process.env.NODE_ENV === 'production' ? '' : 'simoes-settings-admin'); }
-  private get clientSecret() { return process.env.KEYCLOAK_ADMIN_CLIENT_SECRET ?? (process.env.NODE_ENV === 'production' ? '' : 'change-me-settings-admin-secret'); }
-  private assertConfigured() { if (!this.baseUrl || !this.clientId || !this.clientSecret) throw new ServiceUnavailableException({ code: 'KEYCLOAK_ADMIN_NOT_CONFIGURED', message: 'A integração administrativa do Keycloak não está configurada.' }); }
+  private get clientId() { return process.env.KEYCLOAK_ADMIN_CLIENT_ID ?? (this.devFallback ? 'simoes-settings-admin' : ''); }
+  private get clientSecret() { return process.env.KEYCLOAK_ADMIN_CLIENT_SECRET ?? (this.devFallback ? 'change-me-settings-admin-secret' : ''); }
+  private assertConfigured() {
+    const placeholder = isProductionLike(process.env) && isPlaceholderSecret(this.clientSecret);
+    if (!this.baseUrl || !this.clientId || !this.clientSecret || placeholder) throw new ServiceUnavailableException({ code: 'KEYCLOAK_ADMIN_NOT_CONFIGURED', message: 'A integração administrativa do Keycloak não está configurada.' });
+  }
   private async accessToken() {
     this.assertConfigured();
     if (this.tokenCache && this.tokenCache.expiresAt > Date.now() + 15_000) return this.tokenCache.value;

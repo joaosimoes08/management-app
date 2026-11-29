@@ -102,3 +102,16 @@ test('checkAll stops starting probes once its time budget is spent and resumes f
   assert.equal(partial.nextOffset, partial.checked);
   assert.deepEqual(partial.items.map((item) => item.id), Array.from({ length: partial.checked }, (_, index) => `l${index}`));
 });
+
+test('isBlockedAddress decodes IPv4-compatible (::/96) and IPv4-translated (::ffff:0:0/96) forms and blocks 100::/64', () => {
+  for (const address of ['::127.0.0.1', '::7f00:1', '::ffff:0:127.0.0.1', '::ffff:0:7f00:1', '::169.254.169.254', '::ffff:0:a9fe:a9fe', '::10.0.0.1', '::ffff:0:192.168.1.1', '::0.0.0.0', '100::1', '100::ffff:ffff:ffff:ffff', '[::7f00:1]']) assert.equal(isBlockedAddress(address), true, address);
+  for (const address of ['::8.8.8.8', '::ffff:0:8.8.8.8', '100:0:0:1::1']) assert.equal(isBlockedAddress(address), false, address);
+});
+
+test('probeLink refuses an IPv4-compatible or IPv4-translated loopback literal without connecting', async () => {
+  for (const host of ['[::7f00:1]', '[::ffff:0:127.0.0.1]']) {
+    const outcome = await probeLink(`http://${host}/`);
+    assert.equal(outcome.code, 'BLOCKED', host);
+    assert.equal(outcome.available, false, host);
+  }
+});

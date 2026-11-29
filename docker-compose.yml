@@ -99,6 +99,8 @@ services:
       # 0 = clients reach the API directly; X-Forwarded-For is ignored. docker-compose.proxy.yml sets 1 for the bundled nginx.
       TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-0}
       APPLICATION_LINK_CHECK_ALLOWED_CIDRS: ${APPLICATION_LINK_CHECK_ALLOWED_CIDRS:-}
+      # Private networks the NetApp ONTAP client may reach, e.g. 10.20.0.0/16. Loopback and link-local are never allowed.
+      NETAPP_ALLOWED_CIDRS: ${NETAPP_ALLOWED_CIDRS:-}
       KEYCLOAK_ADMIN_URL: http://keycloak:8080
       KEYCLOAK_ADMIN_REALM: ${KEYCLOAK_ADMIN_REALM:-${KEYCLOAK_REALM:-COCiber}}
       KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID:-simoes-settings-admin}

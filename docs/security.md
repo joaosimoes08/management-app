@@ -53,6 +53,8 @@ A lista técnica está em `apps/api/src/auth/roles.ts`. Para adicionar uma role:
 - Health check não requer autenticação.
 - Secrets não devem ser commitados.
 - Credenciais de produção não devem reutilizar valores de desenvolvimento.
+- Com `NODE_ENV` definido para algo diferente de `development`/`test` (ex.: `production`, `staging`), a API recusa arrancar se `DATABASE_URL` ou `KEYCLOAK_ADMIN_CLIENT_SECRET` ainda tiverem um valor de exemplo (`change-me*`, `keycloak-local-password`). O `deploy.sh` substitui estes valores na instalação.
+- Os valores por omissão de desenvolvimento do Keycloak admin (URL local, client id e secret) só se aplicam com `NODE_ENV=development`/`test`, ou com `NODE_ENV` e `KEYCLOAK_ADMIN_URL` ambos por definir (alvo `http://localhost:8080`). Qualquer outro valor de `NODE_ENV` falha fechado.
 
 As verificações de disponibilidade do portal fazem pedidos `HEAD` a URLs configuradas por administradores, com proteção contra SSRF:
 
@@ -84,6 +86,7 @@ As verificações de disponibilidade do portal fazem pedidos `HEAD` a URLs confi
 - A credencial ONTAP é cifrada com o keyring externo SNMP_KEYRING_FILE e não é devolvida pela API.
 - A configuração e os snapshots são associados a um único Site e as leituras/alterações são auditadas.
 - O cliente ONTAP faz apenas pedidos REST GET, valida origem e paginação, bloqueia redirects e aplica timeout; não implementa operações de escrita.
+- Proteção SSRF do endpoint ONTAP: o endereço é verificado ao gravar e de novo em cada pedido, depois da resolução DNS, e a ligação é feita ao endereço verificado (sem janela para *DNS rebinding*; o certificado TLS continua a ser validado pelo nome). Loopback, link-local (incluindo o endpoint de metadados da cloud `169.254.169.254`), `0.0.0.0/8`, multicast e reservados são sempre bloqueados. Redes privadas RFC1918, CGNAT e `fc00::/7` são bloqueadas salvo se autorizadas em `NETAPP_ALLOWED_CIDRS` (ex.: `10.20.0.0/16`). Endereços IPv6 que embutem IPv4 são verificados como IPv4.
 - Falhas de refresh atualizam o estado da tentativa sem substituir o último snapshot válido.
 - O utilizador ONTAP configurado deve ser read-only. As permissões mínimas exatas e a compatibilidade de API dependem da versão e configuração do equipamento e ainda não foram validadas ao vivo; o projeto não tinha hardware ONTAP nem credenciais de teste disponíveis.
 

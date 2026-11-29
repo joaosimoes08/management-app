@@ -18,7 +18,7 @@ const BLOCKED_V4: Array<[string, number]> = [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
   ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ];
-const BLOCKED_V6: Array<[string, number]> = [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b:1::', 48]];
+const BLOCKED_V6: Array<[string, number]> = [['::', 128], ['::1', 128], ['100::', 64], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b:1::', 48]];
 
 function buildBlockList(entries: Array<[string, number, 'ipv4' | 'ipv6']>) {
   const list = new BlockList();
@@ -31,7 +31,7 @@ const BLOCKED = buildBlockList([...BLOCKED_V4.map(([a, p]) => [a, p, 'ipv4'] as 
  * Operator allowlist for internal portals, e.g. `APPLICATION_LINK_CHECK_ALLOWED_CIDRS=10.20.0.0/16,192.168.5.10/32`.
  * Empty by default: every blocked range stays blocked.
  */
-function allowedList(raw = process.env.APPLICATION_LINK_CHECK_ALLOWED_CIDRS ?? '') {
+export function allowedList(raw = process.env.APPLICATION_LINK_CHECK_ALLOWED_CIDRS ?? '') {
   const list = new BlockList();
   for (const entry of raw.split(',').map((value) => value.trim()).filter(Boolean)) {
     const [address, prefixText] = entry.split('/');
@@ -58,23 +58,28 @@ function ipv6Hextets(address: string): number[] | null {
 }
 
 /**
- * IPv4 embedded in an IPv6 address that a gateway would translate to that IPv4: IPv4-mapped (::ffff:a.b.c.d),
+ * IPv4 embedded in an IPv6 address that a gateway would translate to that IPv4: IPv4-compatible (::a.b.c.d, ::/96),
+ * IPv4-mapped (::ffff:a.b.c.d), IPv4-translated (::ffff:0:a.b.c.d, RFC 2765),
  * NAT64 well-known prefix (64:ff9b::/96, RFC 6052) and 6to4 (2002:AABB:CCDD::/16, RFC 3056). These are checked
  * against the IPv4 rules so e.g. 64:ff9b::7f00:1 or 2002:7f00:1:: cannot reach loopback.
  */
-function embeddedIpv4(address: string): string | null {
+export function embeddedIpv4(address: string): string | null {
   const h = ipv6Hextets(address);
   if (!h) return null;
   const v4 = (high: number, low: number) => `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  // ::/96 (IPv4-compatible, deprecated) also covers :: and ::1, which map to 0.0.0.0/8 and stay blocked.
+  if (h.slice(0, 6).every((x) => x === 0)) return v4(h[6], h[7]);
   if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) return v4(h[6], h[7]);
+  if (h.slice(0, 4).every((x) => x === 0) && h[4] === 0xffff && h[5] === 0) return v4(h[6], h[7]);
   if (h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) return v4(h[6], h[7]);
   if (h[0] === 0x2002) return v4(h[1], h[2]);
   return null;
 }
 
 /**
- * True when the probe must not connect to this address. IPv6 forms that embed an IPv4 (mapped, NAT64
- * 64:ff9b::/96, 6to4 2002::/16) are checked as that IPv4; the local-use NAT64 prefix 64:ff9b:1::/48 is blocked.
+ * True when the probe must not connect to this address. IPv6 forms that embed an IPv4 (compatible ::/96, mapped,
+ * translated ::ffff:0:0/96, NAT64 64:ff9b::/96, 6to4 2002::/16) are checked as that IPv4; the local-use NAT64 prefix
+ * 64:ff9b:1::/48 and the discard-only prefix 100::/64 (RFC 6666) are blocked.
  */
 export function isBlockedAddress(address: string, allowed = allowedList()): boolean {
   const bare = address.replace(/^\[|\]$/g, '').split('%')[0];
