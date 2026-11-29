@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within }
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiRequestError } from '@/lib/api/errors';
 import { OperationsPanel } from './operations-panel';
 
 const mocks = vi.hoisted(() => ({
@@ -10,11 +11,13 @@ const mocks = vi.hoisted(() => ({
   getInventoryQuality: vi.fn(),
   getInventoryQualityItems: vi.fn(),
   resolveOperationalAlert: vi.fn(),
+  warning: vi.fn(),
   roles: [] as string[],
 }));
 
 vi.mock('./api', async (importOriginal) => ({
   operationsKeys: (await importOriginal<typeof import('./api')>()).operationsKeys,
+  isAlertStateChanged: (await importOriginal<typeof import('./api')>()).isAlertStateChanged,
   listOperationalAlerts: mocks.listOperationalAlerts,
   getInventoryQuality: mocks.getInventoryQuality,
   getInventoryQualityItems: mocks.getInventoryQualityItems,
@@ -26,6 +29,7 @@ vi.mock('./api', async (importOriginal) => ({
 type EventOptions = { fallback?: () => Promise<unknown>; onEvent?: (event: { event: string; data: unknown }) => void };
 const events = vi.hoisted(() => ({ options: {} as { fallback?: () => Promise<unknown>; onEvent?: (event: { event: string; data: unknown }) => void } }));
 vi.mock('./use-operational-events', () => ({ useOperationalEvents: (options: EventOptions) => { events.options = options; return { data: undefined, connected: false, error: null }; } }));
+vi.mock('@/components/ui/toast', () => ({ useOptionalToast: () => ({ warning: mocks.warning }) }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ hasRole: (role: string) => mocks.roles.includes(role) }) }));
 vi.mock('@/lib/site-context', () => ({ useSiteContext: () => ({ siteId: mocks.contextSiteId }) }));
 
@@ -240,5 +244,17 @@ describe('OperationsPanel alert actions and notes', () => {
     expect(await screen.findByText('Uplink down')).toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('Tens acesso só de leitura');
     expect(screen.queryByRole('button', { name: 'Resolver Uplink down' })).not.toBeInTheDocument();
+  });
+
+  it('on 409 ALERT_STATE_CHANGED warns that the alert changed and reloads the list', async () => {
+    mocks.roles = ['NETWORK_OPERATOR'];
+    mocks.listOperationalAlerts.mockResolvedValue(page([{ ...alert('a1', 'Uplink down'), siteId: 'site-1' }]));
+    mocks.resolveOperationalAlert.mockRejectedValue(new ApiRequestError('O alerta está RESOLVED; não é possível resolver.', 409, { code: 'ALERT_STATE_CHANGED' } as never));
+    render(<OperationsPanel showQuality={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Resolver Uplink down' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Resolver' }));
+    const loads = mocks.listOperationalAlerts.mock.calls.length;
+    await waitFor(() => expect(mocks.warning).toHaveBeenCalledWith('Uplink down', 'Este alerta mudou de estado; a lista foi atualizada.'));
+    await waitFor(() => expect(mocks.listOperationalAlerts.mock.calls.length).toBeGreaterThan(loads));
   });
 });

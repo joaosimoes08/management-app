@@ -4,6 +4,7 @@ import { SUMMARY_DEFAULT_CRITICAL_PERCENT, SUMMARY_DEFAULT_WARNING_PERCENT, thre
 import { calculateSubnetCapacity } from '../ipam/subnet-capacity';
 import type { OntapSnapshot } from '../netapp/ontap-client';
 import { AlertSeverityDto, UpsertOperationalAlert } from './dto';
+import { TRACKED_ALERT_WHERE } from './alert-tracking';
 
 /**
  * Round 2 #15: capacity threshold alerts on the existing alerts page and channels (in-app, Teams and e-mail follow the
@@ -142,7 +143,7 @@ export async function collectCapacityReadings(prisma: PrismaClient, thresholds =
 export async function collectCapacityAlerts(prisma: PrismaClient, thresholds = CAPACITY_ALERT_THRESHOLDS) {
   const [readings, open] = await Promise.all([
     collectCapacityReadings(prisma, thresholds),
-    prisma.operationalAlert.findMany({ where: { source: CAPACITY_ALERT_SOURCE, status: { not: 'RESOLVED' } }, select: { dedupKey: true } }),
+    prisma.operationalAlert.findMany({ where: { source: CAPACITY_ALERT_SOURCE, ...TRACKED_ALERT_WHERE }, select: { dedupKey: true } }),
   ]);
   return planCapacityAlerts(readings, new Set(open.map((row) => row.dedupKey)), thresholds);
 }

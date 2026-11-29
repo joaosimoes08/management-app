@@ -111,6 +111,13 @@ export class AuditService implements OnModuleDestroy {
     await this.scheduleInventoryQualityReconcile(input.entityType);
     return entry;
   }
+  /** Many system entries in one insert (e.g. one reconciler pass auto-resolving alerts). */
+  async recordMany(inputs: Array<{ userId?: string; action: string; entityType?: string; entityId?: string; metadata?: unknown }>) {
+    if (!inputs.length) return { count: 0 };
+    const result = await this.prisma.auditLog.createMany({ data: inputs.map((input) => ({ ...input, metadata: input.metadata as object | undefined })) });
+    for (const entityType of new Set(inputs.map((input) => input.entityType))) await this.scheduleInventoryQualityReconcile(entityType);
+    return result;
+  }
   async recordInTransaction(tx: Prisma.TransactionClient, input: { userId?: string; action: string; entityType?: string; entityId?: string; metadata?: unknown; ipAddress?: string }) {
     return tx.auditLog.create({ data: { ...input, metadata: input.metadata as object | undefined } });
   }

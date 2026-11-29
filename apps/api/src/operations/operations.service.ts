@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, HttpException, Injectable, Logger, MessageEvent, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, Logger, MessageEvent, NotFoundException, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ALERT_SEVERITY_RANK, alertPolicyDecision } from './alert-policy';
 import { NotificationDeliveryService } from '../notifications/delivery/notification-delivery.service';
 import { PrismaClient } from '@simoes/database';
@@ -11,10 +11,31 @@ import { IpamAccessService } from '../ipam/ipam-access.service';
 import { BulkAlertActionDto, ListAlertsQueryDto, ResolveAlertDto, SnoozeAlertDto, UpsertOperationalAlert } from './dto';
 import { resolveAlertSnoozeUntil } from './alert-snooze';
 import { KNOWN_ALERT_SOURCES } from './alert-sources';
+import { AlertChange, AlertEvent, alertEvent, AlertEventRow } from './alert-events';
+import { AUTO_RESOLUTION_REASON } from './alert-tracking';
 
-type OperationalEvent = { type: string; alertId?: string; siteId?: string | null; occurredAt: string };
+type OperationalEvent = AlertEvent | { type: string; alertId?: undefined; siteId?: string | null; occurredAt: string };
+type AlertStatus = 'OPEN' | 'ACKNOWLEDGED' | 'SNOOZED' | 'RESOLVED';
+/** Fields of an open alert the reconciler compares with a candidate; only a difference is written (M4). */
+const CANDIDATE_FIELDS = ['severity', 'siteId', 'entityType', 'entityId', 'title', 'detail', 'actionHref'] as const;
+/** A change to these is pushed to clients as change `updated` (H4); detail/actionHref-only changes are stored silently. */
+const VISIBLE_FIELDS = new Set<string>(['severity', 'siteId', 'entityType', 'entityId', 'title']);
+const ACK_FROM: AlertStatus[] = ['OPEN', 'SNOOZED'];
+const SNOOZE_FROM: AlertStatus[] = ['OPEN', 'ACKNOWLEDGED', 'SNOOZED'];
+const RESOLVE_FROM: AlertStatus[] = ['OPEN', 'ACKNOWLEDGED', 'SNOOZED'];
+/** Columns an alert event needs, plus the dedup key and status for reconciliation. */
+const EVENT_SELECT = { id: true, dedupKey: true, siteId: true, source: true, severity: true, status: true, title: true, actionHref: true, entityType: true, entityId: true } as const;
+type EventAlert = AlertEventRow & { dedupKey: string };
+type ExistingAlert = Awaited<ReturnType<PrismaClient['operationalAlert']['create']>>;
+const rank = (severity: string) => ALERT_SEVERITY_RANK[severity] ?? 99;
+const entityLogger = new Logger('OperationalAlertAccess');
+const loggedUnknownEntityTypes = new Set<string>();
+/** M2: the alert moved to another state since the user loaded it (or the action does not apply to its state). */
+export function alertStateConflict(status: string | undefined, action: string) {
+  return new ConflictException({ code: 'ALERT_STATE_CHANGED', status: status ?? null, message: status ? `O alerta está ${status}; não é possível ${action}.` : 'O alerta mudou de estado.' });
+}
 export type AlertDevice = { id: string; name: string; managementIp: string | null };
-export type BulkAlertItemResult = { id: string; ok: boolean; status?: string; code?: 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID' | 'ERROR'; message?: string };
+export type BulkAlertItemResult = { id: string; ok: boolean; status?: string; code?: 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID' | 'CONFLICT' | 'ERROR'; message?: string };
 const OPERATOR_ROLES = ['ADMIN', 'NETWORK_OPERATOR', 'SYSTEMS_OPERATOR'];
 const bulkLogger = new Logger('OperationalAlertBulk');
 /** One item's failure as a per-item result, so the rest of the batch still runs. */
@@ -22,6 +43,7 @@ export function bulkAlertFailure(id: string, error: unknown): BulkAlertItemResul
   if (error instanceof NotFoundException) return { id, ok: false, code: 'NOT_FOUND', message: 'Alerta não encontrado' };
   if (error instanceof ForbiddenException) return { id, ok: false, code: 'FORBIDDEN', message: error.message };
   if (error instanceof BadRequestException) return { id, ok: false, code: 'INVALID', message: error.message };
+  if (error instanceof ConflictException) return { id, ok: false, code: 'CONFLICT', message: error.message };
   if (error instanceof HttpException) return { id, ok: false, code: 'ERROR', message: error.message };
   bulkLogger.error(`Bulk action failed for alert ${id}`, error instanceof Error ? error.stack : String(error));
   return { id, ok: false, code: 'ERROR', message: 'Erro inesperado ao processar este alerta.' };
@@ -36,6 +58,8 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
   private subscriptionEstablished = false;
   private publisherReady = false;
   private subscriberReady = false;
+  private subscribeRetry?: NodeJS.Timeout;
+  private subscribing?: Promise<void>;
 
   private get pubSubReady() {
     return this.publisherReady && this.subscriberReady;
@@ -50,6 +74,35 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     client.on('close', () => setReady(false));
     client.on('reconnecting', () => setReady(false));
     client.on('ready', () => setReady(true));
+    // M1: a subscriber that never subscribed (Redis down at boot) subscribes as soon as it connects.
+    if (role === 'subscriber') client.on('ready', () => void this.ensureSubscribed());
+  }
+
+  /**
+   * Connects and subscribes the subscriber once; safe to call repeatedly. Until it succeeds, a timer retries every
+   * 10 s (ioredis only re-subscribes channels that were subscribed before, so a failed first subscribe never recovers
+   * on its own).
+   */
+  private async ensureSubscribed() {
+    if (this.subscriptionEstablished || !this.subscriber) return;
+    if (this.subscribing) return this.subscribing;
+    const subscriber = this.subscriber;
+    // The attempt can finish synchronously (e.g. status 'reconnecting': nothing to await), so it must not clear
+    // `subscribing` itself: that would run before the assignment below and leave a settled promise in place forever.
+    // The clear is chained instead (always a later microtask) and only drops this attempt.
+    const attempt = (async () => {
+      try {
+        if (subscriber.status === 'wait' || subscriber.status === 'end' || subscriber.status === 'close') await subscriber.connect();
+        if (subscriber.status !== 'ready') return;
+        await subscriber.subscribe(this.channel);
+        this.subscriptionEstablished = true;
+        this.subscriberReady = subscriber.status === 'ready';
+        if (this.subscribeRetry) { clearInterval(this.subscribeRetry); this.subscribeRetry = undefined; }
+      } catch { this.subscriberReady = false; /* PostgreSQL remains the source of truth; clients poll until this works. */ }
+    })();
+    const pending: Promise<void> = attempt.finally(() => { if (this.subscribing === pending) this.subscribing = undefined; });
+    this.subscribing = pending;
+    return pending;
   }
 
   constructor(
@@ -72,15 +125,15 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     // Connect independently: a publisher failure must not prevent the subscriber
     // from recovering and restoring cross-instance event delivery.
     void this.publisher.connect().catch(() => undefined);
-    try {
-      await this.subscriber.connect();
-      await this.subscriber.subscribe(this.channel);
-      this.subscriptionEstablished = true;
-      this.subscriberReady = this.subscriber.status === 'ready';
-    } catch { this.subscriberReady = false; /* PostgreSQL remains the source of truth; clients poll. */ }
+    await this.ensureSubscribed();
+    if (!this.subscriptionEstablished) {
+      this.subscribeRetry = setInterval(() => void this.ensureSubscribed(), 10_000);
+      this.subscribeRetry.unref?.();
+    }
   }
 
   async onModuleDestroy() {
+    if (this.subscribeRetry) clearInterval(this.subscribeRetry);
     this.events.complete();
     await Promise.allSettled([this.publisher?.quit(), this.subscriber?.quit()]);
   }
@@ -90,6 +143,8 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
       try {
         await this.publisher.publish(this.channel, JSON.stringify(event));
         this.publisherReady = true;
+        // M1: without a working subscription the Redis copy never comes back to this instance, so deliver locally.
+        if (!this.subscriberReady) this.events.next(event);
         return;
       } catch {
         this.publisherReady = false;
@@ -132,7 +187,19 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
       } else if (alert.entityType === 'InventoryFinding') {
         const finding = await this.prisma.inventoryFinding.findUnique({ where: { id: alert.entityId }, select: { siteId: true, entityType: true, entityId: true } });
         if (!finding) return false; return this.canSeeAlert(user, finding);
-      } else return false;
+      } else if (alert.entityType === 'Subnet') await this.ipamAccess.assertSubnet(user, 'READ', alert.entityId);
+      else if (alert.entityType === 'Rack') await this.access.assertRack(user, 'READ', alert.entityId);
+      else if (alert.entityType === 'NetAppIntegration') { /* site-scoped (entityId is the site): canSeeSite above decides */ }
+      else {
+        // An entity type this check does not know fails closed: ADMIN only, like TRAP_SOURCE_AMBIGUOUS_ENTITY. A site
+        // grant alone must not reveal an entity whose own access rule is unknown. Logged once per type so the next
+        // new producer gets a proper branch.
+        if (!loggedUnknownEntityTypes.has(alert.entityType)) {
+          loggedUnknownEntityTypes.add(alert.entityType);
+          entityLogger.warn(`Alert entityType "${alert.entityType}" has no specific access check; shown to ADMIN only`);
+        }
+        return user.roles.includes('ADMIN');
+      }
       return true;
     } catch { return false; }
   }
@@ -274,68 +341,188 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async upsert(input: UpsertOperationalAlert) {
-    const now = new Date();
-    const existing = await this.prisma.operationalAlert.findUnique({ where: { dedupKey: input.dedupKey }, select: { status: true } });
-    const reopen = existing?.status === 'RESOLVED';
-    const alert = await this.prisma.operationalAlert.upsert({
-      where: { dedupKey: input.dedupKey },
-      create: { ...input, status: 'OPEN', firstOccurredAt: now, lastOccurredAt: now },
-      update: {
-        source: input.source, severity: input.severity, siteId: input.siteId, entityType: input.entityType,
-        entityId: input.entityId, title: input.title, detail: input.detail, actionHref: input.actionHref,
-        occurrenceCount: input.occurrenceCount ?? { increment: 1 }, lastOccurredAt: now,
-        ...(reopen ? { status: 'OPEN' as const, acknowledgedAt: null, acknowledgedById: null, snoozedUntil: null, snoozeReason: null, resolvedAt: null, resolvedById: null, resolutionReason: null } : {}),
-      },
-    });
-    await this.prisma.operationalAlertUserState.updateMany({ where: { alertId: alert.id }, data: { readAt: null } });
-    await this.publish({ type: 'alert.upserted', alertId: alert.id, siteId: alert.siteId, occurredAt: now.toISOString() });
-    // Step 31: only a new or reopened alert is posted to the group channel; repeats of an open alert are not.
-    if (!existing || reopen) void this.deliveries?.alertOpened(alert, now);
-    return alert;
+  /** Publishes alert events; each alert's device is looked up once per batch for the link path (AF-F7). */
+  private async publishAlertEvents(items: Array<{ row: AlertEventRow; change: AlertChange; previousSeverity?: string }>, at = new Date()) {
+    if (!items.length) return;
+    let devices = new Map<string, AlertDevice>();
+    try { devices = await this.relatedDevices(items.map((item) => item.row)); } catch { /* the link falls back to the alert's own path */ }
+    for (const item of items) await this.publish(alertEvent(item.row, item.change, at, devices.get(item.row.id)?.id ?? null, item.previousSeverity));
   }
 
   /**
-   * resolveKeys: dedup keys whose underlying condition is known to be cleared (e.g. an SNMP
-   * recovery trap). They resolve through the same path as stale alerts, even when a capped
-   * candidate list turns resolveMissing off.
+   * Creates, repeats or reopens one alert. `known` is the row the caller already loaded (null: none exists).
+   * Reopen (L3): a new episode, so firstOccurredAt and the count restart, read state is cleared and the reopen is audited.
+   * A repeat of an open alert bumps the count without clearing read state (only escalation does, H4).
    */
-  async reconcileSource(source: string, candidates: UpsertOperationalAlert[], scopeSiteId?: string, resolveMissing = true, resolveKeys: string[] = []) {
-    const activeKeys = new Set(candidates.map((candidate) => candidate.dedupKey));
-    for (const candidate of candidates) {
-      const existing = await this.prisma.operationalAlert.findUnique({ where: { dedupKey: candidate.dedupKey } });
-      if (!existing || existing.status === 'RESOLVED') await this.upsert(candidate);
-      else {
-        // siteId/entityType follow the candidate too: a trap source that becomes ambiguous moves to ADMIN-only (siteId null,
-        // entityType SnmpTrapSource), and back to its device's site when the ambiguity goes away.
-        const updated = await this.prisma.operationalAlert.update({ where: { id: existing.id }, data: { severity: candidate.severity, siteId: candidate.siteId, entityType: candidate.entityType, title: candidate.title, detail: candidate.detail, actionHref: candidate.actionHref, entityId: candidate.entityId, ...(candidate.occurrenceCount === undefined ? {} : { occurrenceCount: candidate.occurrenceCount }), lastOccurredAt: new Date() } });
-        // An open alert that escalates (for example HIGH → CRITICAL) is posted again at its new severity.
-        if ((ALERT_SEVERITY_RANK[updated.severity] ?? 99) < (ALERT_SEVERITY_RANK[existing.severity] ?? 99)) void this.deliveries?.alertOpened(updated, updated.lastOccurredAt);
+  async upsert(input: UpsertOperationalAlert, known?: ExistingAlert | null, options: { quiet?: boolean } = {}): Promise<ExistingAlert> {
+    const notify = (alert: ExistingAlert, at: Date) => { if (!options.quiet) void this.deliveries?.alertOpened(alert, at); };
+    const now = new Date();
+    const { occurredAt, ...fields } = input;
+    const existing = known !== undefined ? known : await this.prisma.operationalAlert.findUnique({ where: { dedupKey: input.dedupKey } });
+    if (!existing) {
+      let created: ExistingAlert;
+      try {
+        created = await this.prisma.operationalAlert.create({ data: { ...fields, status: 'OPEN', firstOccurredAt: now, lastOccurredAt: occurredAt ?? now } });
+      } catch (error) {
+        // Another instance created the same dedup key first: treat it as a repeat of that alert.
+        if ((error as { code?: string })?.code === 'P2002' && known !== undefined) return this.upsert(input, undefined, options);
+        throw error;
       }
+      await this.publishAlertEvents([{ row: created, change: 'opened' }], now);
+      notify(created, now);
+      return created;
     }
-    const cleared = resolveKeys.filter((key) => !activeKeys.has(key));
-    const stale = !resolveMissing && cleared.length ? await this.findOpenByKeys(source, cleared, scopeSiteId) : resolveMissing ? await this.prisma.operationalAlert.findMany({ where: { source, status: { not: 'RESOLVED' }, ...(scopeSiteId ? { siteId: scopeSiteId } : {}), ...(activeKeys.size ? { dedupKey: { notIn: [...activeKeys] } } : {}) }, select: { id: true, siteId: true } }) : [];
-    if (stale.length) {
-      const now = new Date();
-      for (let i = 0; i < stale.length; i += 1000) await this.prisma.operationalAlert.updateMany({ where: { id: { in: stale.slice(i, i + 1000).map(({ id }) => id) } }, data: { status: 'RESOLVED', resolvedAt: now, resolutionReason: 'Resolvido automaticamente pela reconciliação.' } });
-      for (const alert of stale) await this.publish({ type: 'alert.updated', alertId: alert.id, siteId: alert.siteId, occurredAt: now.toISOString() });
+    if (existing.status === 'RESOLVED') {
+      const reopened = await this.prisma.operationalAlert.update({ where: { id: existing.id }, data: {
+        ...fields, status: 'OPEN', firstOccurredAt: now, lastOccurredAt: occurredAt ?? now, occurrenceCount: input.occurrenceCount ?? 1,
+        acknowledgedAt: null, acknowledgedById: null, snoozedUntil: null, snoozeReason: null,
+        resolvedAt: null, resolvedById: null, resolutionReason: null, resolutionKind: null, clearedAt: null,
+      } });
+      await this.prisma.operationalAlertUserState.updateMany({ where: { alertId: existing.id }, data: { readAt: null } });
+      await this.audit.record({ action: 'OPERATIONAL_ALERT_REOPENED', entityType: 'OperationalAlert', entityId: existing.id, metadata: {
+        previousResolvedAt: existing.resolvedAt, previousResolutionKind: existing.resolutionKind ?? null, previousFirstOccurredAt: existing.firstOccurredAt, previousOccurrenceCount: existing.occurrenceCount,
+      } });
+      await this.publishAlertEvents([{ row: reopened, change: 'reopened', previousSeverity: existing.severity }], now);
+      notify(reopened, now);
+      return reopened;
     }
-    return { active: candidates.length, resolved: stale.length };
+    // Same rule as refreshOpen (L2): escalation to CRITICAL wakes an acknowledged or snoozed alert.
+    const escalated = rank(input.severity) < rank(existing.severity);
+    const wakes = escalated && input.severity === 'CRITICAL' && existing.status !== 'OPEN';
+    const updated = await this.prisma.operationalAlert.update({ where: { id: existing.id }, data: {
+      ...fields, occurrenceCount: input.occurrenceCount ?? { increment: 1 }, lastOccurredAt: occurredAt ?? now,
+      ...(wakes ? { status: 'OPEN' as const, acknowledgedAt: null, acknowledgedById: null, snoozedUntil: null, snoozeReason: null } : {}),
+    } });
+    if (escalated) await this.prisma.operationalAlertUserState.updateMany({ where: { alertId: existing.id }, data: { readAt: null } });
+    const visible = wakes || updated.severity !== existing.severity || updated.title !== existing.title;
+    await this.publishAlertEvents([{ row: updated, change: visible ? 'updated' : 'repeated', previousSeverity: existing.severity }], now);
+    // An escalation is posted again at its new severity, unless someone is already handling it (ack/snooze) below CRITICAL.
+    if (escalated && (existing.status === 'OPEN' || wakes)) notify(updated, now);
+    return updated;
+  }
+
+  /**
+   * An open alert seen again by the reconciler (PB-2/M4). Only fields that differ are written; nothing is written or
+   * published when nothing changed. lastOccurredAt moves only with a new occurrence or a severity/title change, never
+   * on every pass. Escalation clears read state (H4); escalation to CRITICAL wakes an acknowledged or snoozed alert (L2).
+   */
+  private async refreshOpen(existing: ExistingAlert, candidate: UpsertOperationalAlert, now: Date, quiet = false) {
+    const data: Record<string, unknown> = {};
+    const changed = new Set<string>();
+    for (const field of CANDIDATE_FIELDS) {
+      const next = candidate[field];
+      if (next === undefined) continue;
+      if ((existing[field] ?? null) !== (next ?? null)) { data[field] = next; changed.add(field); }
+    }
+    const countChanged = candidate.occurrenceCount !== undefined && candidate.occurrenceCount !== existing.occurrenceCount;
+    if (countChanged) data.occurrenceCount = candidate.occurrenceCount;
+    if (!changed.size && !countChanged) return 'unchanged' as const;
+    if (changed.has('severity') || changed.has('title') || countChanged) {
+      if (!candidate.occurredAt) data.lastOccurredAt = now;
+      else if (candidate.occurredAt > existing.lastOccurredAt) data.lastOccurredAt = candidate.occurredAt;
+    }
+    const escalated = changed.has('severity') && rank(candidate.severity) < rank(existing.severity);
+    const wakes = escalated && candidate.severity === 'CRITICAL' && existing.status !== 'OPEN';
+    if (wakes) Object.assign(data, { status: 'OPEN', acknowledgedAt: null, acknowledgedById: null, snoozedUntil: null, snoozeReason: null });
+    const result = await this.prisma.operationalAlert.updateMany({ where: { id: existing.id, status: { not: 'RESOLVED' } }, data });
+    if (!result.count) return 'unchanged' as const; // resolved by a user meanwhile: their resolve wins
+    if (escalated) await this.prisma.operationalAlertUserState.updateMany({ where: { alertId: existing.id }, data: { readAt: null } });
+    const row = { ...existing, ...data } as ExistingAlert;
+    if (wakes || [...changed].some((field) => VISIBLE_FIELDS.has(field))) await this.publishAlertEvents([{ row, change: 'updated', previousSeverity: existing.severity }], now);
+    else if (countChanged && candidate.occurrenceCount! > existing.occurrenceCount) await this.publishAlertEvents([{ row, change: 'repeated' }], now);
+    // An escalation is posted again at its new severity, unless someone is already handling it (ack/snooze) below CRITICAL.
+    if (!quiet && escalated && (existing.status === 'OPEN' || wakes)) void this.deliveries?.alertOpened(row, (data.lastOccurredAt as Date | undefined) ?? now);
+    return 'changed' as const;
+  }
+
+  /**
+   * Brings one source's alerts in line with its current candidates.
+   * - A manually resolved alert stays resolved while its condition persists (H2). It reopens only when the condition
+   *   cleared since (clearedAt) or the candidate reports an occurrence newer than the resolve (occurredAt).
+   * - resolveKeys: dedup keys whose condition is known to be cleared (e.g. an SNMP recovery trap). They resolve even when
+   *   a capped candidate list turns resolveMissing off.
+   * - stillActiveKeys: keys whose condition is active but were left out of `candidates` by a cap (M5); they are neither
+   *   resolved nor updated, so a cap never stops the other alerts of the source from auto-resolving.
+   * - quietKeys: keys whose open/reopen/escalation in this pass must not post to Teams or e-mail (the in-app event is
+   *   still published), e.g. a trap group alert that only replaces per-trap alerts already posted before the regroup.
+   * Auto-resolve is recorded as resolutionKind AUTO and audited (L4); it never posts to Teams or e-mail.
+   */
+  async reconcileSource(source: string, candidates: UpsertOperationalAlert[], scopeSiteId?: string, resolveMissing = true, resolveKeys: string[] = [], stillActiveKeys: string[] = [], quietKeys: string[] = []) {
+    const now = new Date();
+    const activeKeys = new Set(candidates.map((candidate) => candidate.dedupKey));
+    const quiet = new Set(quietKeys);
+    let held = 0;
+    for (const candidate of candidates) {
+      const silent = quiet.has(candidate.dedupKey);
+      const existing = await this.prisma.operationalAlert.findUnique({ where: { dedupKey: candidate.dedupKey } });
+      if (!existing) await this.upsert(candidate, null, { quiet: silent });
+      else if (existing.status === 'RESOLVED') {
+        const recurred = existing.resolutionKind !== 'MANUAL' || existing.clearedAt != null
+          || (candidate.occurredAt != null && existing.resolvedAt != null && candidate.occurredAt > existing.resolvedAt);
+        if (recurred) await this.upsert(candidate, existing, { quiet: silent }); else held += 1;
+      } else await this.refreshOpen(existing, candidate, now, silent);
+    }
+    const keep = new Set([...activeKeys, ...stillActiveKeys]);
+    const cleared = resolveKeys.filter((key) => !keep.has(key));
+    const scope = scopeSiteId ? { siteId: scopeSiteId } : {};
+    const stale = resolveMissing
+      ? (await this.prisma.operationalAlert.findMany({ where: { source, status: { not: 'RESOLVED' }, ...scope }, select: EVENT_SELECT })).filter((alert) => !keep.has(alert.dedupKey))
+      : cleared.length ? await this.findOpenByKeys(source, cleared, scopeSiteId) : [];
+    const resolved = await this.autoResolve(source, stale);
+    await this.markConditionCleared(source, scope, resolveMissing ? { keep } : { cleared }, now);
+    return { active: candidates.length, resolved: resolved.length, held };
+  }
+
+  /** Resolves alerts whose condition is gone (resolutionKind AUTO), audits each and publishes `resolved`. */
+  private async autoResolve(source: string, stale: EventAlert[]) {
+    if (!stale.length) return [];
+    const now = new Date();
+    const resolved: EventAlert[] = [];
+    for (let i = 0; i < stale.length; i += 1000) {
+      const batch = stale.slice(i, i + 1000);
+      const ids = batch.map(({ id }) => id);
+      const result = await this.prisma.operationalAlert.updateMany({ where: { id: { in: ids }, status: { not: 'RESOLVED' } }, data: {
+        status: 'RESOLVED', resolvedAt: now, resolvedById: null, resolutionKind: 'AUTO', resolutionReason: AUTO_RESOLUTION_REASON, clearedAt: null, snoozedUntil: null, snoozeReason: null,
+      } });
+      if (result.count === batch.length) { resolved.push(...batch); continue; }
+      // Some were resolved by a user in between: audit and publish only the rows this pass resolved.
+      const mine = new Set((await this.prisma.operationalAlert.findMany({ where: { id: { in: ids }, resolutionKind: 'AUTO', resolvedAt: now }, select: { id: true } })).map(({ id }) => id));
+      resolved.push(...batch.filter(({ id }) => mine.has(id)));
+    }
+    await this.audit.recordMany(resolved.map((alert) => ({ action: 'OPERATIONAL_ALERT_AUTO_RESOLVED', entityType: 'OperationalAlert', entityId: alert.id, metadata: { source, previousStatus: alert.status, reason: AUTO_RESOLUTION_REASON } })));
+    await this.publishAlertEvents(resolved.map((alert) => ({ row: { ...alert, status: 'RESOLVED' }, change: 'resolved' as const })), now);
+    return resolved;
+  }
+
+  /** Manually resolved alerts whose condition is gone get clearedAt, so the next occurrence reopens them (H2). */
+  private async markConditionCleared(source: string, scope: { siteId?: string }, gone: { keep: Set<string> } | { cleared: string[] }, now: Date) {
+    const where = { source, status: 'RESOLVED' as const, resolutionKind: 'MANUAL' as const, clearedAt: null, ...scope };
+    if ('keep' in gone) {
+      const held = await this.prisma.operationalAlert.findMany({ where, select: { id: true, dedupKey: true } });
+      const ids = held.filter((alert) => !gone.keep.has(alert.dedupKey)).map(({ id }) => id);
+      for (let i = 0; i < ids.length; i += 1000) await this.prisma.operationalAlert.updateMany({ where: { id: { in: ids.slice(i, i + 1000) }, clearedAt: null }, data: { clearedAt: now } });
+    } else {
+      for (let i = 0; i < gone.cleared.length; i += 1000) await this.prisma.operationalAlert.updateMany({ where: { ...where, dedupKey: { in: gone.cleared.slice(i, i + 1000) } }, data: { clearedAt: now } });
+    }
   }
 
   /** Open alerts of a source with one of the given dedup keys, queried in batches of 1,000 keys. */
   private async findOpenByKeys(source: string, keys: string[], scopeSiteId?: string) {
-    const found: Array<{ id: string; siteId: string | null }> = [];
-    for (let i = 0; i < keys.length; i += 1000) found.push(...await this.prisma.operationalAlert.findMany({ where: { source, status: { not: 'RESOLVED' }, ...(scopeSiteId ? { siteId: scopeSiteId } : {}), dedupKey: { in: keys.slice(i, i + 1000) } }, select: { id: true, siteId: true } }));
+    const found: EventAlert[] = [];
+    for (let i = 0; i < keys.length; i += 1000) found.push(...await this.prisma.operationalAlert.findMany({ where: { source, status: { not: 'RESOLVED' }, ...(scopeSiteId ? { siteId: scopeSiteId } : {}), dedupKey: { in: keys.slice(i, i + 1000) } }, select: EVENT_SELECT }));
     return found;
   }
 
+  /** M2: each expired snooze reopens only if it is still snoozed and still expired when written (no race with a re-snooze or resolve). */
   async reopenExpiredSnoozes(now = new Date()) {
-    const expired = await this.prisma.operationalAlert.findMany({ where: { status: 'SNOOZED', snoozedUntil: { lte: now } }, select: { id: true, siteId: true } });
-    if (!expired.length) return { reopened: 0 };
-    await this.prisma.operationalAlert.updateMany({ where: { id: { in: expired.map((item) => item.id) } }, data: { status: 'OPEN', snoozedUntil: null, snoozeReason: null, acknowledgedAt: null, acknowledgedById: null } });
-    for (const alert of expired) await this.publish({ type: 'alert.updated', alertId: alert.id, siteId: alert.siteId, occurredAt: now.toISOString() });
-    return { reopened: expired.length };
+    const expired = await this.prisma.operationalAlert.findMany({ where: { status: 'SNOOZED', snoozedUntil: { lte: now } }, select: EVENT_SELECT });
+    const reopened: EventAlert[] = [];
+    for (const alert of expired) {
+      const result = await this.prisma.operationalAlert.updateMany({ where: { id: alert.id, status: 'SNOOZED', snoozedUntil: { lte: now } }, data: { status: 'OPEN', snoozedUntil: null, snoozeReason: null, acknowledgedAt: null, acknowledgedById: null } });
+      if (result.count) reopened.push({ ...alert, status: 'OPEN' });
+    }
+    await this.publishAlertEvents(reopened.map((row) => ({ row, change: 'updated' as const })), now);
+    return { reopened: reopened.length };
   }
 
   private async mutable(user: AuthenticatedUser, id: string) {
@@ -346,11 +533,24 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     return alert;
   }
 
+  /**
+   * M2: a workflow action applies only from the given states, checked in the same write (a concurrent resolve or
+   * acknowledge can no longer be overwritten). Otherwise 409 ALERT_STATE_CHANGED with the alert's current status.
+   */
+  private async transition(id: string, from: AlertStatus[], data: Record<string, unknown>, action: string) {
+    const result = await this.prisma.operationalAlert.updateMany({ where: { id, status: { in: from } }, data });
+    const alert = await this.prisma.operationalAlert.findUnique({ where: { id } });
+    if (!alert) throw new NotFoundException('Alerta não encontrado');
+    if (!result.count) throw alertStateConflict(alert.status, action);
+    return alert;
+  }
+
   async acknowledge(user: AuthenticatedUser, id: string) {
     const current = await this.mutable(user, id); const now = new Date();
-    const alert = await this.prisma.operationalAlert.update({ where: { id }, data: { status: 'ACKNOWLEDGED', acknowledgedAt: now, acknowledgedById: user.id, snoozedUntil: null } });
+    if (!ACK_FROM.includes(current.status as AlertStatus)) throw alertStateConflict(current.status, 'reconhecer');
+    const alert = await this.transition(id, ACK_FROM, { status: 'ACKNOWLEDGED', acknowledgedAt: now, acknowledgedById: user.id, snoozedUntil: null, snoozeReason: null }, 'reconhecer');
     await this.audit.record({ userId: user.id, action: 'OPERATIONAL_ALERT_ACKNOWLEDGED', entityType: 'OperationalAlert', entityId: id });
-    await this.publish({ type: 'alert.updated', alertId: id, siteId: current.siteId, occurredAt: now.toISOString() }); return alert;
+    await this.publishAlertEvents([{ row: alert, change: 'updated' }], now); return alert;
   }
 
   async snooze(user: AuthenticatedUser, id: string, dto: SnoozeAlertDto) {
@@ -359,16 +559,19 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
 
   private async applySnooze(user: AuthenticatedUser, id: string, until: Date, reason?: string) {
     const current = await this.mutable(user, id);
-    const alert = await this.prisma.operationalAlert.update({ where: { id }, data: { status: 'SNOOZED', snoozedUntil: until, snoozeReason: reason } });
+    if (!SNOOZE_FROM.includes(current.status as AlertStatus)) throw alertStateConflict(current.status, 'adiar');
+    const alert = await this.transition(id, SNOOZE_FROM, { status: 'SNOOZED', snoozedUntil: until, snoozeReason: reason ?? null }, 'adiar');
     await this.audit.record({ userId: user.id, action: 'OPERATIONAL_ALERT_SNOOZED', entityType: 'OperationalAlert', entityId: id, metadata: { until, reason } });
-    await this.publish({ type: 'alert.updated', alertId: id, siteId: current.siteId, occurredAt: new Date().toISOString() }); return alert;
+    await this.publishAlertEvents([{ row: alert, change: 'updated' }]); return alert;
   }
 
+  /** A manual resolve (resolutionKind MANUAL) holds until the condition clears or recurs (H2). */
   async resolve(user: AuthenticatedUser, id: string, dto: ResolveAlertDto) {
     const current = await this.mutable(user, id); const now = new Date();
-    const alert = await this.prisma.operationalAlert.update({ where: { id }, data: { status: 'RESOLVED', resolvedAt: now, resolvedById: user.id, resolutionReason: dto.reason, snoozedUntil: null } });
+    if (!RESOLVE_FROM.includes(current.status as AlertStatus)) throw alertStateConflict(current.status, 'resolver');
+    const alert = await this.transition(id, RESOLVE_FROM, { status: 'RESOLVED', resolvedAt: now, resolvedById: user.id, resolutionReason: dto.reason ?? null, resolutionKind: 'MANUAL', clearedAt: null, snoozedUntil: null, snoozeReason: null }, 'resolver');
     await this.audit.record({ userId: user.id, action: 'OPERATIONAL_ALERT_RESOLVED', entityType: 'OperationalAlert', entityId: id, metadata: { reason: dto.reason } });
-    await this.publish({ type: 'alert.updated', alertId: id, siteId: current.siteId, occurredAt: now.toISOString() }); return alert;
+    await this.publishAlertEvents([{ row: alert, change: 'resolved' }], now); return alert;
   }
 
   /**
@@ -401,6 +604,15 @@ export class OperationsService implements OnModuleInit, OnModuleDestroy {
     await this.prisma.operationalAlertUserState.createMany({ data: items.map((item) => ({ alertId: item.id, userId: user.id, readAt: now })), skipDuplicates: true });
     await this.prisma.operationalAlertUserState.updateMany({ where: { userId: user.id, alertId: { in: items.map((item) => item.id) } }, data: { readAt: now } });
     return { updated: items.length };
+  }
+
+  /** Marks one visible alert as read for this user (AF-F5: the top bar shows per-user read state). */
+  async markRead(user: AuthenticatedUser, id: string) {
+    const alert = await this.prisma.operationalAlert.findUnique({ where: { id }, select: { id: true, siteId: true, entityType: true, entityId: true } });
+    if (!alert || !await this.canSeeAlert(user, alert)) throw new NotFoundException('Alerta não encontrado');
+    const now = new Date();
+    await this.prisma.operationalAlertUserState.upsert({ where: { alertId_userId: { alertId: id, userId: user.id } }, create: { alertId: id, userId: user.id, readAt: now }, update: { readAt: now } });
+    return { id, readAt: now };
   }
 
   stream(user: AuthenticatedUser): Observable<MessageEvent> {

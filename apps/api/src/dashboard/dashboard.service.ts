@@ -1,4 +1,5 @@
 import { notificationHref } from '../notifications/notification-preferences';
+import { alertLinkPath } from '../operations/alert-events';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@simoes/database';
 import { Queue } from 'bullmq';
@@ -15,7 +16,8 @@ const logger = new Logger('DashboardService');
 
 export type TopbarAlert = {
   id: string;
-  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  /** Operational alerts keep their own severity (HIGH is no longer shown as CRITICAL). */
+  severity: 'CRITICAL' | 'HIGH' | 'WARNING' | 'INFO';
   title: string;
   detail: string;
   href: string;
@@ -28,6 +30,8 @@ export type TopbarAlert = {
   count?: number;
   /** Missing-config alerts: how many Sites the devices are in (> 1 means the href carries allSites=1). */
   siteCount?: number;
+  /** AF-F5: whether this user has read the operational alert (per-user state; cleared again when the alert escalates or reopens). */
+  read?: boolean;
 };
 
 export const LEGACY_SEARCH_TYPES = ['SITE', 'DEVICE', 'INTERFACE', 'HOST', 'SERVICE', 'VLAN', 'SUBNET', 'IP', 'APPLICATION'] as const;
@@ -66,8 +70,7 @@ export type GlobalSearchResult = {
 
 /** Trap alerts open the device that sent the trap (Device 360) when it is known; other alerts keep their own link. */
 export function topbarAlertHref(alert: { source: string; actionHref: string | null; relatedDeviceId?: string | null; siteId: string | null }) {
-  if (alert.relatedDeviceId && (alert.source === 'SNMP_TRAP' || !alert.actionHref)) return `/infraestrutura/equipamentos/${encodeURIComponent(alert.relatedDeviceId)}${alert.siteId ? `?siteId=${encodeURIComponent(alert.siteId)}` : ''}`;
-  return alert.actionHref ?? '/';
+  return alertLinkPath(alert, '/');
 }
 
 @Injectable()
@@ -235,14 +238,14 @@ export class DashboardService implements OnModuleDestroy {
       user ? this.requiredConfig.topbarAlerts(user).catch((error: unknown) => { logger.warn(`Alertas de configuração em falta indisponíveis: ${error instanceof Error ? error.message : String(error)}`); return []; }) : Promise.resolve([]),
     ]);
 
-    const alerts: TopbarAlert[] = operationalAlerts.items.map((alert) => ({ id: alert.id, severity: alert.severity === 'HIGH' ? 'CRITICAL' : alert.severity, title: alert.title, detail: alert.detail, href: topbarAlertHref(alert), occurredAt: alert.lastOccurredAt.toISOString() }));
+    const alerts: TopbarAlert[] = operationalAlerts.items.map((alert) => ({ id: alert.id, severity: alert.severity, title: alert.title, detail: alert.detail, href: topbarAlertHref(alert), occurredAt: alert.lastOccurredAt.toISOString(), read: alert.readAt != null }));
     if (pendingRoleRequests > 0) alerts.push({ id: 'role-requests-pending', severity: 'INFO', title: `${pendingRoleRequests} pedido${pendingRoleRequests === 1 ? '' : 's'} de role${pendingRoleRequests === 1 ? '' : 's'} por rever`, detail: 'Existem pedidos de acesso à espera de decisão.', href: '/definicoes?tab=users', occurredAt: new Date().toISOString() });
     const notificationAlerts: TopbarAlert[] = notifications.map((notification) => ({
       id: `notification-${notification.id}`, severity: 'INFO', title: notification.title, detail: notification.message,
       href: notificationHref(notification) ?? '/perfil?tab=notifications', occurredAt: notification.createdAt.toISOString(),
     }));
 
-    const severityOrder = { CRITICAL: 0, WARNING: 1, INFO: 2 };
+    const severityOrder = { CRITICAL: 0, HIGH: 1, WARNING: 2, INFO: 3 };
     const compareAlerts = (left: TopbarAlert, right: TopbarAlert) =>
       severityOrder[left.severity] - severityOrder[right.severity] || right.occurredAt.localeCompare(left.occurredAt);
     alerts.sort(compareAlerts);

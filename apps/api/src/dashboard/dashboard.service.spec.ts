@@ -132,3 +132,19 @@ test('topbar trap alerts open the device that sent them; other alerts keep their
   assert.equal(topbarAlertHref({ source: 'CAPACITY', actionHref: null, relatedDeviceId: 'dev', siteId: null }), '/infraestrutura/equipamentos/dev');
   assert.equal(topbarAlertHref({ source: 'SYSTEM_HEALTH', actionHref: null, relatedDeviceId: null, siteId: null }), '/');
 });
+
+test('topbar keeps HIGH as HIGH (not CRITICAL), orders it between CRITICAL and WARNING, and carries the per-user read flag', async () => {
+  const now = new Date();
+  const items = [
+    { id: 'w', severity: 'WARNING', title: 'W', detail: '', actionHref: null, source: 'DISCOVERY', siteId: null, lastOccurredAt: now, readAt: null },
+    { id: 'h', severity: 'HIGH', title: 'H', detail: '', actionHref: null, source: 'SNMP_POLL', siteId: null, lastOccurredAt: now, readAt: now },
+    { id: 'c', severity: 'CRITICAL', title: 'C', detail: '', actionHref: null, source: 'SYSTEM_HEALTH', siteId: null, lastOccurredAt: now, readAt: null },
+  ];
+  const service = serviceWith({
+    discoveryJob: { findMany: async () => [] },
+    systemSettings: { findFirst: async () => ({ setupCompleted: true, setupCompletedAt: now }) },
+    roleRequest: { count: async () => 0 }, notification: { findMany: async () => [], count: async () => 0 },
+  }, { getJobCounts: async () => ({}) }, { list: async () => ({ items }) });
+  const result = await service.topbarState({ id: 'user', externalId: 'external', username: 'admin', roles: ['ADMIN'] });
+  assert.deepEqual(result.alerts.map((alert) => [alert.id, alert.severity, alert.read]), [['c', 'CRITICAL', false], ['h', 'HIGH', true], ['w', 'WARNING', false]]);
+});

@@ -4,8 +4,9 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { decodeTrap } from '@simoes/snmp-core';
 import { OperationsService } from './operations.service';
+import { memoryAlertDb } from './memory-alerts.test-helper';
 import { Logger } from '@nestjs/common';
-import { clearedTrapAlertKeys, collectTrapAlerts, recoveredAfter, storedTrapUptime, TrapAlertSource, trapAlertCandidates, trapUptimeTicks } from './trap-alerts';
+import { clearedTrapAlertKeys, collectTrapAlerts, recoveredAfter, regroupQuietKeys, storedTrapUptime, TrapAlertSource, trapAlertCandidates, trapUptimeTicks } from './trap-alerts';
 
 // Synthetic fixtures (not captured from hardware), shared with the snmp-core catalog tests.
 const fixtures = (JSON.parse(readFileSync(join(dirname(require.resolve('@simoes/snmp-core/package.json')), 'src', 'fixtures', 'cisco-c9300-traps.synthetic.json'), 'utf8')) as { fixtures: Array<{ name: string; trapOid: string; varbinds: unknown[] }> }).fixtures;
@@ -245,31 +246,32 @@ test('over the 100-trap cap a cleared alert still resolves through reconcileSour
   assert.equal(result.resolveMissing, false);
   assert.equal(result.candidates.length, 100);
   assert.ok(!result.candidates.some((candidate) => candidate.entityId === oldDown.id));
-  assert.deepEqual(result.resolveKeys, [`snmp:trap:${oldDown.id}`]);
+  // H3: the CPU trap with a legacy per-trap alert is now grouped by its clear key, so its per-trap key retires too.
+  assert.deepEqual(result.resolveKeys, [`snmp:trap:${noise[0].id}`, `snmp:trap:${oldDown.id}`]);
   // the older problem trap was loaded by id because its alert is still open
   assert.ok(db.calls.some((args) => args.where?.id?.in?.includes(oldDown.id)));
 
-  // resolveKeys go through the existing resolve path even though resolveMissing is false
-  const updates: any[] = []; const finds: any[] = [];
-  const prisma = { operationalAlert: {
-    findUnique: async () => ({ id: 'existing', status: 'OPEN' }),
-    update: async () => ({}),
-    findMany: async (args: any) => { finds.push(args); return args.where.dedupKey?.in?.includes(`snmp:trap:${oldDown.id}`) ? [{ id: 'a-old', siteId: 'site-1' }] : []; },
-    updateMany: async (args: any) => { updates.push(args); return { count: 1 }; },
-  } };
-  const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
+  // resolveKeys go through the resolve path even though resolveMissing is false; nothing else is resolved by absence
+  const store = memoryAlertDb([
+    { id: 'a-old', dedupKey: `snmp:trap:${oldDown.id}`, source: 'SNMP_TRAP', severity: 'HIGH', title: 'linkDown', siteId: 'site-1' },
+    { id: 'a-noise', dedupKey: `snmp:trap:${noise[0].id}`, source: 'SNMP_TRAP', severity: 'HIGH', title: 'cpu', siteId: 'site-1' },
+    { id: 'a-other', dedupKey: 'snmp:trap:unrelated', source: 'SNMP_TRAP', severity: 'HIGH', title: 'other', siteId: 'site-1' },
+  ]);
+  (store.prisma as any).device = { findMany: async () => [] };
+  (store.prisma as any).snmpTrapEvent = { findMany: async () => [] };
+  const service = new OperationsService(store.prisma as never, {} as never, {} as never, store.audit as never);
   (service as any).publish = async () => undefined;
   const outcome = await service.reconcileSource('SNMP_TRAP', result.candidates, undefined, result.resolveMissing, result.resolveKeys);
-  assert.equal(outcome.resolved, 1);
-  assert.deepEqual(finds[0].where.dedupKey, { in: [`snmp:trap:${oldDown.id}`] });
-  assert.deepEqual(updates[0].where.id, { in: ['a-old'] });
-  assert.equal(updates[0].data.status, 'RESOLVED');
+  assert.equal(outcome.resolved, 2);
+  assert.equal(store.byKey(`snmp:trap:${oldDown.id}`).status, 'RESOLVED');
+  assert.equal(store.byKey(`snmp:trap:${oldDown.id}`).resolutionKind, 'AUTO');
+  assert.equal(store.byKey('snmp:trap:unrelated').status, 'OPEN');
 });
 
 test('without resolveKeys a capped reconcile resolves nothing (previous behaviour kept)', async () => {
   const prisma = { operationalAlert: { findUnique: async () => null, findMany: async () => { throw new Error('must not query'); }, updateMany: async () => { throw new Error('must not update'); } } };
   const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
-  assert.deepEqual(await service.reconcileSource('SNMP_TRAP', [], undefined, false), { active: 0, resolved: 0 });
+  assert.deepEqual(await service.reconcileSource('SNMP_TRAP', [], undefined, false), { active: 0, resolved: 0, held: 0 });
 });
 
 test('clearedTrapAlertKeys lists only problems with a later recovery', () => {
@@ -285,11 +287,16 @@ test('reconcileSource resolves cleared keys in batches of 1,000', async () => {
   const prisma = { operationalAlert: {
     findUnique: async () => null,
     findMany: async (args: any) => { finds.push(args.where.dedupKey.in.length); return args.where.dedupKey.in.map((key: string) => ({ id: key, siteId: null })); },
-    updateMany: async (args: any) => { updates.push(args.where.id.in.length); return { count: args.where.id.in.length }; },
+    // resolve writes are by id; the clearedAt marking of manually resolved alerts (by dedup key) is counted apart
+    updateMany: async (args: any) => { if (args.where.id?.in) { updates.push(args.where.id.in.length); return { count: args.where.id.in.length }; } cleared.push(args.where.dedupKey.in.length); return { count: 0 }; },
   } };
-  const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
+  const cleared: number[] = []; const audited: number[] = [];
+  const service = new OperationsService(prisma as never, {} as never, {} as never, { recordMany: async (entries: unknown[]) => { audited.push(entries.length); } } as never);
   (service as any).publish = async () => undefined;
+  (service as any).relatedDevices = async () => new Map();
   const outcome = await service.reconcileSource('SNMP_TRAP', [], undefined, false, keys);
+  assert.deepEqual(cleared, [1000, 1000, 500]);
+  assert.deepEqual(audited, [2500]);
   assert.deepEqual(finds, [1000, 1000, 500]);
   assert.deepEqual(updates, [1000, 1000, 500]);
   assert.equal(outcome.resolved, 2500);
@@ -373,21 +380,26 @@ test('regression: an open alert whose trap is older than 24 h stays open (no 24 
   (db.snmpTrapEvent as any).findMany = async (args: any) => args.where?.id?.in ? [removed, oldDown].filter((item) => args.where.id.in.includes(item.id)) : [];
   const result = await collectTrapAlerts(db as never, new Date(Date.now() - 24 * 3600_000));
   assert.equal(result.resolveMissing, false, 'never resolve by absence');
-  assert.deepEqual(result.resolveKeys, []);
-  assert.deepEqual(result.candidates.map((candidate) => candidate.dedupKey).sort(), [`snmp:trap:${removed.id}`, 'snmp:trap:device:dev-1:interface:9'].sort());
+  // H3: the FRU alert moves from its legacy per-trap key to its group key (one-time migration); the port alert keeps its key.
+  assert.deepEqual(result.resolveKeys, [`snmp:trap:${removed.id}`]);
+  const keys = result.candidates.map((candidate) => candidate.dedupKey);
+  assert.equal(keys.length, 2);
+  assert.ok(keys.includes('snmp:trap:device:dev-1:interface:9'));
+  const fruKey = keys.find((key) => !key.endsWith(':interface:9'))!;
+  assert.notEqual(fruKey, `snmp:trap:${removed.id}`);
   assert.equal(result.candidates.find((candidate) => candidate.dedupKey.endsWith(':interface:9'))?.occurrenceCount, 4, 'count never goes down');
 
-  // through reconcileSource the alerts stay OPEN
-  const statuses = new Map(open.map((alert) => [alert.dedupKey, 'OPEN']));
-  const prisma = { operationalAlert: {
-    findUnique: async ({ where }: any) => ({ id: where.dedupKey, status: statuses.get(where.dedupKey), severity: 'HIGH' }),
-    update: async ({ where }: any) => ({ id: where.id, severity: 'HIGH', lastOccurredAt: new Date() }),
-    findMany: async () => { throw new Error('resolveMissing must stay off'); },
-    updateMany: async () => { throw new Error('must not resolve'); },
-  } };
-  const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
+  // through reconcileSource the problems stay OPEN (24 h without a recovery does not resolve them)
+  const store = memoryAlertDb(open.map((alert) => ({ ...alert, source: 'SNMP_TRAP', severity: 'HIGH', title: 'T', siteId: 'site-1' })));
+  (store.prisma as any).device = { findMany: async () => [] };
+  (store.prisma as any).snmpTrapEvent = { findMany: async () => [] };
+  const service = new OperationsService(store.prisma as never, {} as never, {} as never, store.audit as never);
   (service as any).publish = async () => undefined;
-  assert.deepEqual(await service.reconcileSource('SNMP_TRAP', result.candidates, undefined, result.resolveMissing, result.resolveKeys), { active: 2, resolved: 0 });
+  const outcome = await service.reconcileSource('SNMP_TRAP', result.candidates, undefined, result.resolveMissing, result.resolveKeys);
+  assert.equal(outcome.active, 2);
+  assert.equal(store.byKey('snmp:trap:device:dev-1:interface:9').status, 'OPEN');
+  assert.equal(store.byKey(fruKey).status, 'OPEN');
+  assert.equal(store.byKey(`snmp:trap:${removed.id}`).status, 'RESOLVED', 'only the retired legacy key resolves');
 });
 
 test('an old problem still resolves on its real clear', async () => {
@@ -448,4 +460,85 @@ test('a pre-Phase-1 per-trap uplink alert moves to the per-port key', async () =
   const result = await collectTrapAlerts(fakeDb([down], [{ id: 'a-legacy', dedupKey: `snmp:trap:${down.id}`, entityId: down.id }], []) as never, new Date(Date.now() - 24 * 3600_000));
   assert.deepEqual(result.candidates.map((candidate) => candidate.dedupKey), ['snmp:trap:device:dev-1:interface:9']);
   assert.deepEqual(result.resolveKeys, [`snmp:trap:${down.id}`]);
+});
+
+// ── H3: repeated non-port traps group into one alert ────────────────────────────────────────────────────────────
+test('H3: repeated FRU traps for the same component group by clear key into one alert with the latest occurrence', () => {
+  const first = trap('fru removed', 30); const second = trap('fru removed', 10); const third = trap('fru removed', 5);
+  const candidates = trapAlertCandidates([first, second, third], []);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].dedupKey, 'snmp:trap:device:dev-1:fruPresence:1015');
+  assert.equal(candidates[0].occurrenceCount, 3);
+  assert.equal(candidates[0].entityId, third.id, 'the latest trap is the alert entity');
+  assert.equal(candidates[0].occurredAt?.getTime(), third.receivedAt.getTime());
+  assert.match(candidates[0].detail, /3 ocorrências/);
+  // the same component on another device is another alert
+  assert.equal(trapAlertCandidates([first, trap('fru removed', 4, { deviceId: 'dev-2' })], []).length, 2);
+});
+
+test('H3: traps without a clear key group by device and trap OID instead of one alert per trap', () => {
+  const traps = [trap('sensor threshold', 20), trap('sensor threshold', 15), trap('sensor threshold', 2)];
+  const candidates = trapAlertCandidates(traps, []);
+  assert.equal(candidates.length, 1);
+  assert.match(candidates[0].dedupKey, /^snmp:trap:device:dev-1:oid:/);
+  assert.equal(candidates[0].occurrenceCount, 3);
+  assert.equal(trapAlertCandidates([...traps, trap('sensor threshold', 1, { deviceId: 'dev-2' })], []).length, 2, 'per device');
+});
+
+test('H3: a recovery clears the group key and the legacy per-trap key', () => {
+  const removed = trap('fru removed', 30);
+  const inserted = trap('fru inserted', 5);
+  assert.equal(trapAlertCandidates([removed], [inserted]).length, 0);
+  assert.deepEqual(clearedTrapAlertKeys([removed], [inserted]).sort(), [`snmp:trap:${removed.id}`, 'snmp:trap:device:dev-1:fruPresence:1015'].sort());
+});
+
+// ---- One-time regroup after the grouped-trap deploy: no Teams/e-mail burst ----
+
+test('the first regroup pass is silent: group alerts that replace already-posted per-trap alerts do not post, new traps after it do', async () => {
+  const removed = trap('fru removed', 40);
+  const store = memoryAlertDb([
+    // a pre-grouping per-trap alert, already posted to Teams/e-mail when it opened
+    { id: 'legacy', dedupKey: `snmp:trap:${removed.id}`, source: 'SNMP_TRAP', severity: removed.severity, title: 'FRU', siteId: 'site-1', entityType: 'SnmpTrapEvent', entityId: removed.id },
+  ]);
+  let traps = [removed];
+  const db = {
+    snmpTrapEvent: { findMany: async (args: any) => args.where?.id?.in ? traps.filter((item) => args.where.id.in.includes(item.id)) : args.where?.receivedAt && !args.where?.status && !args.where?.trapOid ? traps : [] },
+    operationalAlert: store.prisma.operationalAlert,
+  };
+  (store.prisma as any).device = { findMany: async () => [] };
+  const opened: any[] = [];
+  const service = new OperationsService(store.prisma as never, {} as never, {} as never, store.audit as never, { alertOpened: (alert: any) => opened.push(alert) } as never);
+  (service as any).publish = async () => undefined;
+  const pass = async () => {
+    const result = await collectTrapAlerts(db as never, new Date(Date.now() - 24 * 3600_000));
+    await service.reconcileSource('SNMP_TRAP', result.candidates, undefined, result.resolveMissing, result.resolveKeys, [], result.quietKeys);
+    return result;
+  };
+
+  const first = await pass();
+  const groupKey = first.candidates[0].dedupKey;
+  assert.deepEqual(first.quietKeys, [groupKey]);
+  assert.equal(store.byKey(groupKey).status, 'OPEN', 'the group alert still opens in the app');
+  assert.equal(store.byKey(`snmp:trap:${removed.id}`).status, 'RESOLVED', 'the legacy per-trap alert retires');
+  assert.equal(opened.length, 0, 'neither the regroup nor its resolves post to Teams or e-mail');
+
+  // a second pass changes nothing and stays silent
+  await pass();
+  assert.equal(opened.length, 0);
+
+  // a genuinely new problem after the regroup (another FRU, so another group, with no per-trap alert) posts as usual
+  const other = trap('fru removed', 5, { varbinds: (fixture('fru removed').varbinds as Array<{ oid: string }>).map((item) => ({ ...item, oid: item.oid.replace(/\.1015$/, '.2000') })) });
+  traps = [removed, other];
+  const later = await pass();
+  assert.deepEqual(later.quietKeys, []);
+  assert.equal(opened.length, 1);
+  assert.notEqual(opened[0].dedupKey, groupKey);
+});
+
+test('regroupQuietKeys: an already-open group, a trap without a per-trap alert, or a more severe group is never quiet', () => {
+  const candidate = (dedupKey: string, severity: string) => ({ dedupKey, severity }) as never;
+  const latest = new Map([['g-open', 'snmp:trap:t1'], ['g-new', 'snmp:trap:t2'], ['g-worse', 'snmp:trap:t3'], ['g-same', 'snmp:trap:t4']]);
+  const legacy = [{ dedupKey: 'snmp:trap:t1', severity: 'HIGH' }, { dedupKey: 'snmp:trap:t3', severity: 'WARNING' }, { dedupKey: 'snmp:trap:t4', severity: 'HIGH' }];
+  const quiet = regroupQuietKeys([candidate('g-open', 'HIGH'), candidate('g-new', 'HIGH'), candidate('g-worse', 'CRITICAL'), candidate('g-same', 'WARNING')], latest, new Set(['g-open']), legacy);
+  assert.deepEqual(quiet, ['g-same']);
 });

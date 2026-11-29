@@ -186,6 +186,12 @@ enum OperationalAlertStatus {
   RESOLVED
 }
 
+/// How a RESOLVED alert was resolved: by a person (MANUAL) or by the reconciler when its condition cleared (AUTO).
+enum OperationalAlertResolutionKind {
+  MANUAL
+  AUTO
+}
+
 enum TopologyMapType {
   PHYSICAL
   NETWORK
@@ -812,6 +818,10 @@ model OperationalAlert {
   resolvedById     String?                     @db.Uuid
   resolvedAt       DateTime?
   resolutionReason String?
+  /// MANUAL or AUTO while RESOLVED; null while the alert is open.
+  resolutionKind   OperationalAlertResolutionKind?
+  /// Set when the producer reports the condition cleared after a MANUAL resolve; the next occurrence then reopens it.
+  clearedAt        DateTime?
   createdAt        DateTime                    @default(now())
   updatedAt        DateTime                    @updatedAt
   site             Site?                       @relation(fields: [siteId], references: [id], onDelete: Cascade)

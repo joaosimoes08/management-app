@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   listAlerts: vi.fn(),
   bulkOperationalAlerts: vi.fn(),
   getOperationalAlert: vi.fn(),
+  warning: vi.fn(),
 }));
 
 vi.mock('./api', async (importOriginal) => ({
@@ -26,6 +27,7 @@ vi.mock('./api', async (importOriginal) => ({
   bulkOperationalAlerts: mocks.bulkOperationalAlerts,
   getOperationalAlert: mocks.getOperationalAlert,
 }));
+vi.mock('@/components/ui/toast', () => ({ useOptionalToast: () => ({ warning: mocks.warning }) }));
 vi.mock('./use-live-alert-refresh', () => ({ useLiveAlertRefresh: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ hasRole: (role: string) => mocks.roles.includes(role) }) }));
 
@@ -125,6 +127,15 @@ describe('AlertList', () => {
     expect(await screen.findByText('1 alerta reconhecido.')).toBeTruthy();
     fireEvent.change(screen.getByRole('combobox', { name: 'Adiar Config drift' }), { target: { value: '4' } });
     await waitFor(() => expect(mocks.bulkOperationalAlerts).toHaveBeenCalledWith({ action: 'SNOOZE', ids: ['a2'], durationHours: 4 }));
+  });
+
+  it('warns and reloads when the API answers that the alert changed state (409 ALERT_STATE_CHANGED)', async () => {
+    mocks.bulkOperationalAlerts.mockResolvedValue({ action: 'ACKNOWLEDGE', succeeded: 0, failed: 1, results: [{ id: 'a1', ok: false, code: 'CONFLICT', message: 'O alerta está RESOLVED; não é possível reconhecer.' }] });
+    renderList();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reconhecer Link down Gi0/1' }));
+    const loads = mocks.listAlerts.mock.calls.length;
+    await waitFor(() => expect(mocks.warning).toHaveBeenCalledWith('Link down Gi0/1', 'Este alerta mudou de estado; a lista foi atualizada.'));
+    await waitFor(() => expect(mocks.listAlerts.mock.calls.length).toBeGreaterThan(loads));
   });
 
   it('asks before resolving and does nothing on cancel', async () => {

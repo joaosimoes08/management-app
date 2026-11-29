@@ -27,6 +27,7 @@ export const messages: Record<string, string> = {
   "operations.alerts.failed.one": "{count} fehlgeschlagen: {failures}",
   "operations.alerts.failed.other": "{count} fehlgeschlagen: {failures}",
   "operations.alerts.actionError": "Die Aktion konnte nicht angewendet werden.",
+  "operations.alerts.stateChanged": "Dieser Alarm hat seinen Status geändert; die Liste wurde aktualisiert.",
   "operations.alerts.closeMessage": "Meldung schließen",
   "operations.alerts.snoozePlaceholder": "Zurückstellen…",
   "operations.alerts.bulk.region": "Aktionen für die ausgewählten Alarme",

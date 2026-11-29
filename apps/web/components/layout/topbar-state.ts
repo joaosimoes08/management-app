@@ -2,12 +2,14 @@ import { portugueseText, type UiText } from '@/components/ui/use-ui-text';
 
 export interface TopbarAlert {
   id: string;
-  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  severity: 'CRITICAL' | 'HIGH' | 'WARNING' | 'INFO';
   title: string;
   detail: string;
   href: string;
   occurredAt: string;
   persistent?: boolean;
+  /** Operational alerts only: whether the current user has read it. */
+  read?: boolean;
   /** DEVICE_MISSING_CONFIG: one grouped alert per required config (id device-missing-config-<config>); clears itself when fixed. */
   kind?: string;
   /** Missing config key (rearImage, power) and how many devices lack it. `href` lists them, or opens the one device on its tab. */

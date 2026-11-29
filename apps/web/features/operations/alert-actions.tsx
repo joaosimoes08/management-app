@@ -13,6 +13,7 @@ import { formatDateTime } from '@/lib/format/date';
 import { bulkOperationalAlerts, operationsKeys, BULK_ALERT_LIMIT, type BulkAlertAction, type BulkAlertResponse } from './api';
 import { SNOOZE_CHOICES, snoozeHoursLabel, type Translate } from './alert-meta';
 import { useUiText } from '@/components/ui/use-ui-text';
+import { useOptionalToast } from '@/components/ui/toast';
 import { localizeServerText } from '@/lib/i18n/server-text';
 
 export const OPERATOR_ROLES = ['ADMIN', 'NETWORK_OPERATOR', 'SYSTEMS_OPERATOR'] as const;
@@ -54,6 +55,7 @@ export function useAlertActions(onDone?: (outcome: AlertActionOutcome, ids: stri
   const tx = useUiText();
   const queryClient = useQueryClient();
   const { confirm, confirmDialog } = useConfirm();
+  const toast = useOptionalToast();
   const [running, setRunning] = useState(false);
   const [outcome, setOutcome] = useState<AlertActionOutcome | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +74,8 @@ export function useAlertActions(onDone?: (outcome: AlertActionOutcome, ids: stri
       const response = await bulkOperationalAlerts({ action, ids, ...(action === 'SNOOZE' ? { durationHours: durationHours ?? 1 } : {}) });
       const result = alertOutcome(response, new Map(targets.map((alert) => [alert.id, alert.title])), tx);
       setOutcome(result);
+      // 409 ALERT_STATE_CHANGED per item: the list was stale; the finally block below reloads it.
+      if (response.results.some((item) => !item.ok && item.code === 'CONFLICT')) toast?.warning(targets.length === 1 ? localizeServerText(tx, targets[0].title) : tx('operations.alerts.bulk.selected', undefined, { count: targets.length }), tx('operations.alerts.stateChanged'));
       onDone?.(result, response.results.filter((item) => item.ok).map((item) => item.id));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : tx('operations.alerts.actionError'));
@@ -80,7 +84,7 @@ export function useAlertActions(onDone?: (outcome: AlertActionOutcome, ids: stri
       await queryClient.invalidateQueries({ queryKey: operationsKeys.all });
       await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     }
-  }, [confirm, onDone, queryClient, tx]);
+  }, [confirm, onDone, queryClient, toast, tx]);
   const clear = useCallback(() => { setOutcome(null); setError(null); }, []);
   return { run, running, outcome, error, clear, confirmDialog };
 }

@@ -1,4 +1,5 @@
 import { apiEventStream, apiFetch } from '@/lib/api/client';
+import { ApiRequestError } from '@/lib/api/errors';
 import { listSiteOptions, type SiteOption } from '@/lib/api/sites';
 
 /**
@@ -67,6 +68,8 @@ export type BulkAlertRequest = { action: BulkAlertAction; ids: string[]; duratio
 export type BulkAlertResult = { id: string; ok: true; status?: string } | { id: string; ok: false; code: 'NOT_FOUND' | 'FORBIDDEN' | 'INVALID' | 'ERROR' | (string & {}); message?: string };
 export type BulkAlertResponse = { action: BulkAlertAction; succeeded: number; failed: number; snoozedUntil?: string; results: BulkAlertResult[] };
 export const BULK_ALERT_LIMIT = 200;
+/** 409 ALERT_STATE_CHANGED: the alert changed state (resolved, acknowledged, …) since the list was loaded. */
+export const isAlertStateChanged = (error: unknown) => error instanceof ApiRequestError && error.status === 409 && error.code === 'ALERT_STATE_CHANGED';
 /** At most 200 ids per call; each alert is checked and reported on its own. */
 export const bulkOperationalAlerts = (body: BulkAlertRequest) => apiFetch<BulkAlertResponse>('/api/v1/operations/alerts/bulk', { method: 'POST', body: JSON.stringify(body) });
 export type AlertPerson = { id: string; username: string; displayName?: string | null };

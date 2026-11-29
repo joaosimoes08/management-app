@@ -6,25 +6,47 @@ import { AlertSeverityDto } from './dto';
 
 const input = { dedupKey: 'discovery:failed:1', source: 'DISCOVERY', severity: AlertSeverityDto.WARNING, siteId: 'site', title: 'Falha', detail: 'Discovery falhou' };
 
-test('upsert uses the stable key, increments occurrences and reopens resolved alerts', async () => {
-  let args: any;
-  const prisma = { operationalAlert: { findUnique: async () => ({ status: 'RESOLVED' }), upsert: async (value: any) => { args = value; return { id: 'alert', siteId: 'site' }; } }, operationalAlertUserState: { updateMany: async () => ({ count: 0 }) } };
-  const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
+/** A minimal stateful alert table: findUnique by id and the conditional updateMany the workflow actions use. */
+function statefulAlerts(initial: Record<string, any>) {
+  const rows: Record<string, any> = Object.fromEntries(Object.entries(initial).map(([id, row]) => [id, { status: 'OPEN', source: 'DISCOVERY', severity: 'WARNING', title: 'Falha', actionHref: null, entityType: null, entityId: null, ...row }]));
+  const updates: Array<[string, any]> = [];
+  const prisma = { operationalAlert: {
+    findUnique: async ({ where }: any) => (rows[where.id] ? { ...rows[where.id] } : null),
+    updateMany: async ({ where, data }: any) => {
+      const row = rows[where.id];
+      if (!row || (where.status?.in && !where.status.in.includes(row.status))) return { count: 0 };
+      Object.assign(row, data); updates.push([where.id, data]); return { count: 1 };
+    },
+  } };
+  return { rows, updates, prisma };
+}
+
+test('upsert uses the stable key and reopens a resolved alert as a new episode (L3)', async () => {
+  let args: any; const audits: any[] = [];
+  const resolvedAt = new Date('2026-11-27T10:00:00Z'); const firstOccurredAt = new Date('2026-11-01T10:00:00Z');
+  const prisma = { operationalAlert: { findUnique: async (value: any) => { args = { find: value }; return { id: 'alert', status: 'RESOLVED', severity: 'WARNING', title: 'Falha', source: 'DISCOVERY', siteId: 'site', resolvedAt, resolutionKind: 'AUTO', firstOccurredAt, occurrenceCount: 9 }; }, update: async (value: any) => { args.update = value; return { id: 'alert', ...input, ...value.data }; } }, operationalAlertUserState: { updateMany: async () => ({ count: 0 }) } };
+  const service = new OperationsService(prisma as never, {} as never, {} as never, { record: async (entry: any) => { audits.push(entry); } } as never);
   await service.upsert(input);
-  assert.deepEqual(args.where, { dedupKey: input.dedupKey });
-  assert.equal(args.update.status, 'OPEN');
-  assert.deepEqual(args.update.occurrenceCount, { increment: 1 });
-  assert.equal(args.update.resolvedAt, null);
+  assert.deepEqual(args.find.where, { dedupKey: input.dedupKey });
+  assert.equal(args.update.data.status, 'OPEN');
+  assert.equal(args.update.data.occurrenceCount, 1, 'a reopened alert starts counting again');
+  assert.ok(args.update.data.firstOccurredAt > firstOccurredAt, 'firstOccurredAt is the reopen time');
+  assert.equal(args.update.data.resolvedAt, null);
+  assert.equal(args.update.data.resolutionKind, null);
+  assert.equal(audits[0].action, 'OPERATIONAL_ALERT_REOPENED');
+  assert.deepEqual(audits[0].metadata.previousResolvedAt, resolvedAt);
+  assert.equal(audits[0].metadata.previousOccurrenceCount, 9);
 });
 
 test('upsert preserves acknowledged and snoozed workflow state for active alerts', async () => {
-  let args: any;
-  const prisma = { operationalAlert: { findUnique: async () => ({ status: 'ACKNOWLEDGED' }), upsert: async (value: any) => { args = value; return { id: 'alert', siteId: 'site' }; } }, operationalAlertUserState: { updateMany: async () => ({ count: 0 }) } };
+  let args: any; let readCleared = false;
+  const prisma = { operationalAlert: { findUnique: async () => ({ id: 'alert', status: 'ACKNOWLEDGED', severity: 'WARNING', title: 'Falha', source: 'DISCOVERY', siteId: 'site' }), update: async (value: any) => { args = value; return { id: 'alert', status: 'ACKNOWLEDGED', ...input }; } }, operationalAlertUserState: { updateMany: async () => { readCleared = true; return { count: 0 }; } } };
   const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
   await service.upsert(input);
-  assert.equal(args.update.status, undefined);
-  assert.equal(args.update.acknowledgedAt, undefined);
-  assert.deepEqual(args.update.occurrenceCount, { increment: 1 });
+  assert.equal(args.data.status, undefined);
+  assert.equal(args.data.acknowledgedAt, undefined);
+  assert.deepEqual(args.data.occurrenceCount, { increment: 1 });
+  assert.equal(readCleared, false, 'a plain repeat does not mark the alert unread again');
 });
 
 test('list includes related device ids for SNMP alerts without changing their source entities', async () => {
@@ -77,30 +99,30 @@ test('list names the device of interface and device alerts, and leaves alerts wi
 });
 
 test('acknowledge, snooze and resolve preserve global operational state transitions', async () => {
-  const updates: any[] = [];
-  const prisma = { operationalAlert: { findUnique: async () => ({ id: 'alert', siteId: null }), update: async (args: any) => { updates.push(args.data); return args.data; } } };
+  const { prisma, updates } = statefulAlerts({ alert: { id: 'alert', siteId: null } });
   const audit = { record: async () => undefined };
   const service = new OperationsService(prisma as never, {} as never, {} as never, audit as never);
   const user = { id: 'user', externalId: 'external', username: 'operator', roles: ['ADMIN'] as const };
   await service.acknowledge(user as never, 'alert');
   await service.snooze(user as never, 'alert', { until: new Date(Date.now() + 3_600_000).toISOString() });
   await service.resolve(user as never, 'alert', { reason: 'corrigido' });
-  assert.equal(updates[0].status, 'ACKNOWLEDGED');
-  assert.equal(updates[1].status, 'SNOOZED');
-  assert.equal(updates[2].status, 'RESOLVED');
-  assert.equal(updates[2].resolutionReason, 'corrigido');
+  assert.equal(updates[0][1].status, 'ACKNOWLEDGED');
+  assert.equal(updates[1][1].status, 'SNOOZED');
+  assert.equal(updates[2][1].status, 'RESOLVED');
+  assert.equal(updates[2][1].resolutionReason, 'corrigido');
+  assert.equal(updates[2][1].resolutionKind, 'MANUAL');
 });
 
 test('snooze accepts a duration in hours and rejects ambiguous or past ends', async () => {
-  const updates: any[] = []; const audits: any[] = [];
-  const prisma = { operationalAlert: { findUnique: async () => ({ id: 'alert', siteId: null }), update: async (args: any) => { updates.push(args.data); return args.data; } } };
+  const audits: any[] = [];
+  const { prisma, updates } = statefulAlerts({ alert: { id: 'alert', siteId: null } });
   const service = new OperationsService(prisma as never, {} as never, {} as never, { record: async (entry: any) => { audits.push(entry); } } as never);
   const admin = { id: 'user', roles: ['ADMIN'] } as never;
   const before = Date.now();
   await service.snooze(admin, 'alert', { durationHours: 4, reason: 'janela' });
-  const until = updates[0].snoozedUntil as Date;
+  const until = updates[0][1].snoozedUntil as Date;
   assert.ok(Math.abs(until.getTime() - (before + 4 * 3_600_000)) < 5_000);
-  assert.equal(updates[0].snoozeReason, 'janela');
+  assert.equal(updates[0][1].snoozeReason, 'janela');
   assert.equal(audits[0].action, 'OPERATIONAL_ALERT_SNOOZED');
   await assert.rejects(service.snooze(admin, 'alert', { until: '2030-01-01T00:00:00.000Z', durationHours: 1 }), /mas não ambas/);
   await assert.rejects(service.snooze(admin, 'alert', {}), /mas não ambas/);
@@ -110,9 +132,7 @@ test('snooze accepts a duration in hours and rejects ambiguous or past ends', as
 });
 
 test('bulk acts on each alert on its own and reports per-item failures', async () => {
-  const alerts: Record<string, any> = { a: { id: 'a', siteId: null }, b: { id: 'b', siteId: null }, global: { id: 'global', siteId: null } };
-  const updates: Array<[string, any]> = [];
-  const prisma = { operationalAlert: { findUnique: async ({ where }: any) => alerts[where.id] ?? null, update: async ({ where, data }: any) => { updates.push([where.id, data]); return { id: where.id, ...data }; } } };
+  const { prisma, updates } = statefulAlerts({ a: { id: 'a', siteId: null }, b: { id: 'b', siteId: null }, c: { id: 'c', siteId: null, status: 'RESOLVED' }, global: { id: 'global', siteId: null } });
   const service = new OperationsService(prisma as never, {} as never, {} as never, { record: async () => undefined } as never);
   const admin = { id: 'user', roles: ['ADMIN'] } as never;
 
@@ -128,6 +148,10 @@ test('bulk acts on each alert on its own and reports per-item failures', async (
 
   const acknowledged = await service.bulk(admin, { action: 'ACKNOWLEDGE', ids: ['b'] });
   assert.equal(acknowledged.results[0].status, 'ACKNOWLEDGED');
+
+  // M2: an alert already resolved cannot be acknowledged; the item reports CONFLICT and the rest of the batch runs.
+  const mixed = await service.bulk(admin, { action: 'ACKNOWLEDGE', ids: ['c'] });
+  assert.equal(mixed.results[0].code, 'CONFLICT');
 
   // Global alerts need ADMIN: an operator gets FORBIDDEN for that item, not a failed batch.
   const operator = { id: 'op', roles: ['NETWORK_OPERATOR'] } as never;
@@ -196,7 +220,7 @@ test('a truncated reconciliation batch never resolves alerts omitted by the limi
   const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never);
   const result = await service.reconcileSource('SNMP_TRAP', [], undefined, false);
   assert.equal(queriedForStale, false);
-  assert.deepEqual(result, { active: 0, resolved: 0 });
+  assert.deepEqual(result, { active: 0, resolved: 0, held: 0 });
 });
 
 test('expired snoozes reopen and publish their state change', async () => {

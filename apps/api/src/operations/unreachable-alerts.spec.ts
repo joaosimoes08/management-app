@@ -3,36 +3,15 @@ import { test } from 'node:test';
 import { AlertSeverityDto } from './dto';
 import { DEFAULT_UNREACHABLE_AFTER_FAILURES, unreachableAlerts, unreachableThreshold } from './operations-reconciler.service';
 import { OperationsService } from './operations.service';
+import { memoryAlertDb } from './memory-alerts.test-helper';
 
 // SNMP Phase 1 step 1: one HIGH alert per device after N consecutive failed polls; it resolves on the next success.
 const config = (deviceId: string, consecutiveFailures: number) => ({ deviceId, consecutiveFailures, lastPollAt: new Date('2026-11-23T10:00:00Z'), lastErrorCode: 'SNMP_TIMEOUT', device: { siteId: 'site-1', name: deviceId } });
 
-/** In-memory OperationalAlert store with the subset of Prisma calls reconcileSource uses. */
+/** In-memory OperationalAlert store (shared helper), with a Map-like view by dedup key. */
 function memoryAlerts(initial: any[] = []) {
-  const rows = new Map<string, any>(initial.map((row) => [row.dedupKey, { ...row }]));
-  let seq = 0;
-  const matches = (row: any, where: any) => (!where.source || row.source === where.source)
-    && (!where.status?.not || row.status !== where.status.not)
-    && (!where.dedupKey?.notIn || !where.dedupKey.notIn.includes(row.dedupKey))
-    && (!where.dedupKey?.in || where.dedupKey.in.includes(row.dedupKey));
-  const prisma = {
-    operationalAlert: {
-      findUnique: async ({ where }: any) => rows.get(where.dedupKey) ?? null,
-      upsert: async ({ where, create, update }: any) => {
-        const existing = rows.get(where.dedupKey);
-        const next = existing
-          ? { ...existing, ...update, occurrenceCount: typeof update.occurrenceCount === 'number' ? update.occurrenceCount : existing.occurrenceCount + 1 }
-          : { id: `alert-${++seq}`, occurrenceCount: 1, ...create };
-        rows.set(where.dedupKey, next);
-        return next;
-      },
-      update: async ({ where, data }: any) => { const row = [...rows.values()].find((item) => item.id === where.id); Object.assign(row, data); return row; },
-      findMany: async ({ where }: any) => [...rows.values()].filter((row) => matches(row, where)).map((row) => ({ id: row.id, siteId: row.siteId })),
-      updateMany: async ({ where, data }: any) => { let count = 0; for (const row of rows.values()) if (where.id.in.includes(row.id)) { Object.assign(row, data); count += 1; } return { count }; },
-    },
-    operationalAlertUserState: { updateMany: async () => ({ count: 0 }) },
-  };
-  return { prisma, rows };
+  const db = memoryAlertDb(initial);
+  return { prisma: db.prisma, audit: db.audit, rows: { has: (key: string) => Boolean(db.byKey(key)), get: (key: string) => db.byKey(key) } };
 }
 
 test('threshold defaults to 3 and accepts a sane override', () => {
@@ -51,9 +30,9 @@ test('one HIGH device alert, not one per failed job', () => {
 });
 
 test('opens once while polls keep failing, auto-resolves on success and retires legacy per-job alerts', async () => {
-  const { prisma, rows } = memoryAlerts([{ id: 'legacy', dedupKey: 'snmp:failed:job-1', source: 'SNMP_POLL', status: 'OPEN', siteId: 'site-1', occurrenceCount: 1 }]);
+  const { prisma, rows, audit } = memoryAlerts([{ id: 'legacy', dedupKey: 'snmp:failed:job-1', source: 'SNMP_POLL', status: 'OPEN', siteId: 'site-1', occurrenceCount: 1 }]);
   const opened: any[] = [];
-  const service = new OperationsService(prisma as never, {} as never, {} as never, {} as never, { alertOpened: (alert: any) => opened.push(alert) } as never);
+  const service = new OperationsService(prisma as never, {} as never, {} as never, audit as never, { alertOpened: (alert: any) => opened.push(alert) } as never);
   (service as any).publish = async () => undefined;
   const threshold = unreachableThreshold(undefined);
   const pass = (failures: number) => service.reconcileSource('SNMP_POLL', unreachableAlerts(failures >= threshold ? [config('sw-1', failures)] : []));
