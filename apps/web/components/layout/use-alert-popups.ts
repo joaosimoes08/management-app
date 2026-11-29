@@ -98,10 +98,11 @@ export function useAlertPopups(topbarState: TopbarState) {
   }, []);
 
   /**
-   * Brings an open toast in line with the alert: a higher severity upgrades it (never lowered), and a repeat sets ×N to
-   * the real occurrence count. An escalation keeps ×N as it was.
+   * Brings an open toast in line with the alert: a higher severity upgrades it (never lowered), and ×N is set to the
+   * alert's real occurrence count from this read, so it always equals the dashboard. An escalation is a state change:
+   * it never adds a +1 of its own on top of that count.
    */
-  const sync = useCallback((shown: Shown, alert: AlertDetail, severity: string, reason: Reason) => {
+  const sync = useCallback((shown: Shown, alert: AlertDetail, severity: string) => {
     const { ui: tx, toast: toasts } = latest.current;
     if (!toasts) return;
     const current = shown.input.severity ?? 'WARNING';
@@ -109,8 +110,7 @@ export function useAlertPopups(topbarState: TopbarState) {
     const input: ToastInput = raised
       ? { ...shown.input, severity, severityLabel: severityName(severity, tx), operation: localizeServerText(tx, alert.title), ...(alert.detail ? { message: localizeServerText(tx, alert.detail) } : {}) }
       : shown.input;
-    const count = reason === 'escalation' ? undefined : alert.occurrenceCount;
-    toasts.update(shown.toastId, input, { count });
+    toasts.update(shown.toastId, input, { count: alert.occurrenceCount });
     decided.current.set(alert.id, { toastId: shown.toastId, input });
   }, []);
 
@@ -119,7 +119,7 @@ export function useAlertPopups(topbarState: TopbarState) {
     if (!toasts) return;
     const severity = alert.severity.toUpperCase();
     const shown = decided.current.get(alert.id);
-    if (shown && toasts.isOpen(shown.toastId)) { sync(shown, alert, severity, reason); return; }
+    if (shown && toasts.isOpen(shown.toastId)) { sync(shown, alert, severity); return; }
     if (reason === 'repeat') return; // its toast closed meanwhile
     if (reason === 'new' && decided.current.has(alert.id)) return; // decided meanwhile (an escalation, or closed)
     if (alert.status !== 'OPEN' || !isPopupSeverity(severity)) { if (reason === 'new') decided.current.set(alert.id, null); return; }

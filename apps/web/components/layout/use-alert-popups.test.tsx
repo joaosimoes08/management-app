@@ -270,11 +270,12 @@ describe('useAlertPopups', () => {
       expect(cards()).toHaveLength(0);
     });
 
-    it('keeps ×N as it was through an upgrade, and a later repeat brings it to the real count', async () => {
-      alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 2 }));
+    it('takes ×N from the alert\'s occurrenceCount on an escalation, with no +1 of its own', async () => {
+      alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 1 }));
       renderPopups();
       await emit('alert.upserted', 'a1');
-      expect(repeatCount()).toBe('×2');
+      expect(repeatCount()).toBeNull();
+      // occurrenceCount 2 escalating → ×2 (the read's count, not 1 + 1 for the escalation on top of it).
       alerts.set('a1', alert('a1', { severity: 'CRITICAL', occurrenceCount: 2 }));
       await update('a1', 'CRITICAL', 'HIGH');
       expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
@@ -284,20 +285,48 @@ describe('useAlertPopups', () => {
       expect(repeatCount()).toBe('×3');
     });
 
+    it('shows no ×N badge when an alert with occurrenceCount 1 escalates', async () => {
+      alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 1 }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      alerts.set('a1', alert('a1', { severity: 'CRITICAL', occurrenceCount: 1 }));
+      await update('a1', 'CRITICAL', 'HIGH');
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
+      expect(repeatCount()).toBeNull();
+    });
+
+    it('a new toast opened by an escalation starts at the alert\'s occurrenceCount', async () => {
+      alerts.set('a1', alert('a1', { severity: 'WARNING', occurrenceCount: 2 }));
+      renderPopups();
+      await emit('alert.upserted', 'a1');
+      expect(cards()).toHaveLength(0);
+      alerts.set('a1', alert('a1', { severity: 'HIGH', occurrenceCount: 2 }));
+      await update('a1', 'HIGH', 'WARNING');
+      expect(cards()).toHaveLength(1);
+      expect(repeatCount()).toBe('×2');
+    });
+
     it('counts once when a new-alert read and an escalation read for the same alert are in flight together', async () => {
-      for (const order of ['new first', 'escalation first'] as const) {
-        cleanup(); mocks.getAlert.mockReset();
-        const load = deferred(); const escalation = deferred();
-        mocks.getAlert.mockReturnValueOnce(load.promise).mockReturnValueOnce(escalation.promise);
-        renderPopups();
-        await emit('alert.upserted', 'a1');
-        await update('a1', 'CRITICAL', 'HIGH');
-        expect(mocks.getAlert).toHaveBeenCalledTimes(2);
-        if (order === 'new first') { await load.resolve(alert('a1', { severity: 'HIGH', occurrenceCount: 1 })); await escalation.resolve(alert('a1', { occurrenceCount: 1 })); }
-        else { await escalation.resolve(alert('a1', { occurrenceCount: 1 })); await load.resolve(alert('a1', { severity: 'HIGH', occurrenceCount: 1 })); }
-        expect(cards(), order).toHaveLength(1);
-        expect(cards()[0], order).toHaveAttribute('data-severity', 'CRITICAL');
-        expect(repeatCount(), order).toBeNull();
+      for (const [occurrenceCount, expected] of [[1, null], [2, '×2']] as const) {
+        for (const order of ['new first', 'escalation first'] as const) {
+          const label = `${order}, occurrenceCount ${occurrenceCount}`;
+          cleanup(); mocks.getAlert.mockReset();
+          const load = deferred(); const escalation = deferred();
+          mocks.getAlert.mockReturnValueOnce(load.promise).mockReturnValueOnce(escalation.promise);
+          renderPopups();
+          await emit('alert.upserted', 'a1');
+          await update('a1', 'CRITICAL', 'HIGH');
+          expect(mocks.getAlert).toHaveBeenCalledTimes(2);
+          const loaded = alert('a1', { severity: 'HIGH', occurrenceCount });
+          const escalated = alert('a1', { occurrenceCount });
+          if (order === 'new first') { await load.resolve(loaded); await escalation.resolve(escalated); }
+          else { await escalation.resolve(escalated); await load.resolve(loaded); }
+          expect(cards(), label).toHaveLength(1);
+          expect(cards()[0], label).toHaveAttribute('data-severity', 'CRITICAL');
+          // ×N equals the alert's occurrenceCount: never 1 + 1 for the escalation or for the second read.
+          expect(repeatCount(), label).toBe(expected);
+        }
       }
     });
 
@@ -310,12 +339,15 @@ describe('useAlertPopups', () => {
       mocks.getAlert.mockReturnValueOnce(toHigh.promise).mockReturnValueOnce(toCritical.promise);
       await update('a1', 'HIGH', 'WARNING');
       await update('a1', 'CRITICAL', 'HIGH');
-      await toCritical.resolve(alert('a1', { severity: 'CRITICAL' }));
+      await toCritical.resolve(alert('a1', { severity: 'CRITICAL', occurrenceCount: 3 }));
       expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
-      await toHigh.resolve(alert('a1', { severity: 'HIGH' }));
+      expect(repeatCount()).toBe('×3');
+      await toHigh.resolve(alert('a1', { severity: 'HIGH', occurrenceCount: 2 }));
       expect(cards()).toHaveLength(1);
       expect(cards()[0]).toHaveAttribute('data-severity', 'CRITICAL');
       expect(cards()[0]).toHaveAttribute('data-sticky');
+      // The stale read is dropped whole: its older count never lowers ×N either.
+      expect(repeatCount()).toBe('×3');
     });
 
     it('never lowers an open toast even when the newest read is less severe', async () => {
