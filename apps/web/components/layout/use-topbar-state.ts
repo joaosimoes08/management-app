@@ -12,6 +12,11 @@ import { unavailableTopbarState, type TopbarState } from './topbar-state';
 /** Events closer together than this are one refresh. */
 export const EVENT_COALESCE_MS = 250;
 const SNAPSHOT_FRESH_MS = 5_000;
+/**
+ * Slow safety refresh. Running processes and environment state are not published as operational events (only
+ * alerts are), so a discovery job starting or finishing reaches the bell through this. Paused in hidden tabs.
+ */
+export const TOPBAR_SAFETY_REFRESH_MS = 60_000;
 
 export interface UseTopbarStateOptions {
   /** Called with the alert id an operational event carries, before the state is reloaded. */
@@ -23,14 +28,15 @@ export interface UseTopbarStateOptions {
  * loads on mount, then reloads on each real operational event (heartbeats are ignored) while the event
  * stream is up, and on the stream's own 30 s fallback poll while it is down (paused in hidden tabs).
  * A stream that goes silent (no event, no heartbeat for STREAM_STALL_MS) counts as down: the fallback
- * reloads once and the stream reconnects. A local notification change also reloads. An idle minute with
- * the stream up (heartbeats only) makes no request.
+ * reloads once and the stream reconnects. A local notification change also reloads. A slow safety refresh
+ * (TOPBAR_SAFETY_REFRESH_MS, visible tabs only) picks up processes and environment state, which have no events.
+ * Heartbeats never cause a request.
  * A failed request yields the unavailable state rather than an error.
  */
 export function useTopbarState({ onAlertEvent }: UseTopbarStateOptions = {}): TopbarState {
   const ui = useUiText();
   // Loads on mount; a failed request shows the unavailable state rather than an error. No retry, as before.
-  const topbar = useQuery({ queryKey: dashboardKeys.topbarState, queryFn: () => getTopbarState().catch(() => unavailableTopbarState(ui)), retry: false, staleTime: 0, refetchOnReconnect: false });
+  const topbar = useQuery({ queryKey: dashboardKeys.topbarState, queryFn: () => getTopbarState().catch(() => unavailableTopbarState(ui)), retry: false, staleTime: 0, refetchOnReconnect: false, refetchInterval: TOPBAR_SAFETY_REFRESH_MS, refetchIntervalInBackground: false });
   const { refetch } = topbar;
   // Mount and the events fallback poll can ask at once; they share one request in flight. An operational
   // event passes fresh=true, because a request that started before the event may predate the change.

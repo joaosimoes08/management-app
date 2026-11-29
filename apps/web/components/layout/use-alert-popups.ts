@@ -14,6 +14,11 @@ import { isUnavailableTopbarState, type TopbarState } from './topbar-state';
 /** More than this many new alerts within the window fold into one summary toast. */
 export const ALERT_BURST_LIMIT = 3;
 export const ALERT_BURST_WINDOW_MS = 5_000;
+/**
+ * An alert recorded this long after its latest occurrence is a backfill (e.g. the one-time trap regroup after the
+ * grouped-trap deploy), not news: it gets no pop-up. A fresh alert is recorded within one reconciler pass of its event.
+ */
+export const ALERT_BACKFILL_MS = 5 * 60_000;
 /** Only these get a pop-up; WARNING and INFO only update the bell. */
 const POPUP_SEVERITIES: readonly ToastSeverity[] = ['CRITICAL', 'HIGH'];
 const severityRank: Record<ToastSeverity, number> = { CRITICAL: 0, HIGH: 1, WARNING: 2 };
@@ -28,7 +33,9 @@ const alertIdOf = (event: OperationEvent) => (event.data as { alertId?: unknown 
  * - One decision per alert id. A repeat of an alert whose toast is still open folds into it (×N);
  *   once it is closed, the same alert never pops up again on this page.
  * - Alerts that began before the page's first topbar load (server time) never pop up, nor do any while
- *   that load has not succeeded.
+ *   that load has not succeeded. "Began" is the earlier of firstOccurredAt and lastOccurredAt, so a group alert
+ *   opened now for traps received earlier counts from those traps.
+ * - A backfill (recorded more than ALERT_BACKFILL_MS after its latest occurrence, such as the trap regroup) never pops.
  * - CRITICAL stays until closed (the toast kind's rule); the toast stack shows at most three.
  * - More than three new alerts within 5 s fold into one "More new alerts" toast (×N) linking to /alertas.
  */
@@ -91,9 +98,13 @@ export function useAlertPopups(topbarState: TopbarState) {
     loading.current.add(alertId);
     const loadedSince = since.current;
     getOperationalAlert(alertId).then((alert) => {
-      const began = Date.parse(alert.firstOccurredAt ?? alert.lastOccurredAt ?? '');
+      const first = Date.parse(alert.firstOccurredAt ?? '');
+      const last = Date.parse(alert.lastOccurredAt ?? '');
+      const times = [first, last].filter(Number.isFinite);
+      const began = times.length ? Math.min(...times) : Number.NaN;
+      const backfill = Number.isFinite(first) && Number.isFinite(last) && first - last > ALERT_BACKFILL_MS;
       const severity = alert.severity.toUpperCase();
-      if (alert.status !== 'OPEN' || !isPopupSeverity(severity) || !Number.isFinite(began) || began < loadedSince) { decided.current.set(alertId, null); return; }
+      if (alert.status !== 'OPEN' || !isPopupSeverity(severity) || !Number.isFinite(began) || began < loadedSince || backfill) { decided.current.set(alertId, null); return; }
       show(alert, severity);
     }).catch(() => undefined /* not decided: a later event for this alert tries again */).finally(() => loading.current.delete(alertId));
   }, [show]);

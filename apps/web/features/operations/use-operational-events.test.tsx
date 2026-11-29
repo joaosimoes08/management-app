@@ -97,10 +97,10 @@ describe('useOperationalEvents', () => {
     view.unmount();
   });
   it('drops a stream that goes silent for the stall window, polls the fallback once and reconnects; heartbeats keep it alive', async () => {
-    // The stall window runs in 60 ms and the first reconnect at once; every other timer keeps its delay.
+    // The stall window runs in 600 ms (wide enough for a loaded test run) and the first reconnect at once; every other timer keeps its delay.
     vi.spyOn(Math, 'random').mockReturnValue(0);
     const realSetTimeout = window.setTimeout.bind(window);
-    vi.spyOn(window, 'setTimeout').mockImplementation(((handler: () => void, delay?: number) => realSetTimeout(handler, delay === STREAM_STALL_MS ? 60 : delay === reconnectDelay(0) ? 0 : delay)) as typeof window.setTimeout);
+    vi.spyOn(window, 'setTimeout').mockImplementation(((handler: () => void, delay?: number) => realSetTimeout(handler, delay === STREAM_STALL_MS ? 600 : delay === reconnectDelay(0) ? 0 : delay)) as typeof window.setTimeout);
     const fallback = vi.fn().mockResolvedValue('ok');
     const events: string[] = [];
     function Watcher() { useOperationalEvents({ fallback, onEvent: (event) => events.push(event.event) }); return null; }
@@ -114,7 +114,7 @@ describe('useOperationalEvents', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fallback).not.toHaveBeenCalled();
     // Then silence: after the stall window the connection is dropped, the fallback runs once and the stream reopens.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 650)); });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     // The new connection answers at once, so it is not dropped in turn.
     await act(async () => { push('event: heartbeat\ndata: {"pubSubAvailable":true}\n\n'); await new Promise((resolve) => setTimeout(resolve, 10)); });

@@ -49,6 +49,21 @@ describe('useAlertPopups', () => {
     expect(cards()).toHaveLength(0);
   });
 
+  it('gives no pop-up to the trap regroup: group alerts opened now for traps received earlier (#253)', async () => {
+    // #253 creates a group alert with firstOccurredAt = regroup time and lastOccurredAt = its latest trap.
+    const regroupAt = '2026-11-28T23:00:00.000Z';
+    alerts.set('before-load', alert('before-load', { firstOccurredAt: regroupAt, lastOccurredAt: '2026-11-28T20:30:00.000Z' }));
+    alerts.set('while-open', alert('while-open', { firstOccurredAt: regroupAt, lastOccurredAt: '2026-11-28T22:00:00.000Z' }));
+    // a genuinely new trap: recorded within one reconciler pass of its receipt
+    alerts.set('fresh', alert('fresh', { firstOccurredAt: '2026-11-28T23:00:20.000Z', lastOccurredAt: '2026-11-28T23:00:05.000Z' }));
+    renderPopups();
+    for (const id of ['before-load', 'while-open']) await emit('alert.upserted', id);
+    expect(cards()).toHaveLength(0);
+    await emit('alert.upserted', 'fresh');
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toHaveTextContent('Equipamento fresh inacessível');
+  });
+
   it('gives HIGH a timed toast and leaves WARNING, INFO and closed alerts to the bell', async () => {
     alerts.set('high', alert('high', { severity: 'HIGH', canAct: false }));
     alerts.set('warn', alert('warn', { severity: 'WARNING' }));

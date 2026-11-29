@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NOTIFICATIONS_CHANGED } from '@/features/profile/api';
-import { EVENT_COALESCE_MS, useTopbarState } from './use-topbar-state';
+import { EVENT_COALESCE_MS, TOPBAR_SAFETY_REFRESH_MS, useTopbarState } from './use-topbar-state';
 
 const mocks = vi.hoisted(() => ({ apiFetch: vi.fn(), events: vi.fn() }));
 
@@ -50,17 +50,27 @@ describe('useTopbarState', () => {
     expect(mocks.apiFetch.mock.calls.length).toBe(before + 1);
   });
 
-  it('makes no top-bar request in an idle minute with the stream up (heartbeats every 15 s)', async () => {
+  it('heartbeats never cause a request; only the 60 s safety refresh does, and not in a hidden tab', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
     mocks.apiFetch.mockResolvedValue(state);
-    const { result } = setup();
-    await waitFor(() => expect(result.current.alerts).toHaveLength(1));
-    vi.useFakeTimers();
-    const before = mocks.apiFetch.mock.calls.length;
-    for (let second = 15; second <= 60; second += 15) {
+    setup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    // heartbeats every 15 s for just under a minute: no request
+    for (let second = 15; second < 60; second += 15) {
       act(() => { lastEvents().onEvent({ event: 'heartbeat', data: { pubSubAvailable: true } }); });
-      await act(async () => { vi.advanceTimersByTime(15_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     }
-    expect(mocks.apiFetch.mock.calls.length).toBe(before);
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(1);
+    // the minute is up: one safety refresh
+    await act(async () => { await vi.advanceTimersByTimeAsync(TOPBAR_SAFETY_REFRESH_MS - 45_000); });
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2);
+    // hidden tab: paused
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3 * TOPBAR_SAFETY_REFRESH_MS); });
+    expect(mocks.apiFetch).toHaveBeenCalledTimes(2);
+    visibility.mockRestore();
   });
 
   it('passes an operational event alert id to onAlertEvent and loads a fresh state', async () => {
