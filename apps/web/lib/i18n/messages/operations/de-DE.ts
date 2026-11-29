@@ -18,6 +18,7 @@ export const messages: Record<string, string> = {
   "operations.alerts.failure.FORBIDDEN": "Keine Berechtigung, diesen Alarm zu ändern.",
   "operations.alerts.failure.INVALID": "Ungültige Anfrage.",
   "operations.alerts.failure.ERROR": "Unerwarteter Fehler.",
+  "operations.alerts.failure.CONFLICT": "Dieser Alarm hat seinen Status bereits geändert.",
   "operations.alerts.done.ACKNOWLEDGE.one": "{count} Alarm bestätigt",
   "operations.alerts.done.ACKNOWLEDGE.other": "{count} Alarme bestätigt",
   "operations.alerts.done.SNOOZE.one": "{count} Alarm zurückgestellt",

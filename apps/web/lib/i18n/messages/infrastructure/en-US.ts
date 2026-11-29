@@ -430,7 +430,7 @@ export const messages: Record<string, string> = {
   'infrastructure.deviceRequirements.tab.general': 'General',
   'infrastructure.deviceRequirements.tab.location': 'Location',
   'infrastructure.deviceRequirements.tab.network': 'Network',
-  'infrastructure.deviceRequirements.tab.images': 'Imagens',
+  'infrastructure.deviceRequirements.tab.images': 'Images',
   'infrastructure.deviceRequirements.tab.power': 'Power',
   'infrastructure.deviceRequirements.invalidValue': 'Invalid value.',
   'infrastructure.utils.unnamedAsset': 'Unnamed asset',

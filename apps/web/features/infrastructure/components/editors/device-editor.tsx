@@ -19,6 +19,7 @@ import { isV2cAllowed, SnmpCommunityField, SnmpVersionField, type SnmpVersionCho
 import { DevicePowerFields } from './device-power-fields';
 import { AssetImage } from '../asset-image';
 import { useUiText } from '@/components/ui/use-ui-text';
+import { localizeServerText } from '@/lib/i18n/server-text';
 
 export interface DeviceEditorProps {
   close: () => void;
@@ -94,9 +95,11 @@ export function DeviceEditor({ close, editingId, animateEntry = false, form, set
     const api = apiErrors.find((item) => item.fieldId === fieldId);
     if (api) return api.message;
     if (!attempted) return undefined;
-    return blocking.find((item) => item.fieldId === fieldId)?.config.missingMessage;
+    const message = blocking.find((item) => item.fieldId === fieldId)?.config.missingMessage;
+    return message === undefined ? undefined : localizeServerText(ui, message);
   };
-  const hintFor = (fieldId: string) => { const gap = missing.find((item) => !item.blocking && item.fieldId === fieldId); return gap ? `${ui(LEGACY_HINT)} ${gap.config.missingMessage}` : undefined; };
+  // missingMessage is the API's Portuguese text: shown in the active language.
+  const hintFor = (fieldId: string) => { const gap = missing.find((item) => !item.blocking && item.fieldId === fieldId); return gap ? `${ui(LEGACY_HINT)} ${localizeServerText(ui, gap.config.missingMessage)}` : undefined; };
   const tabErrorCount = (key: DeviceEditorTab) => {
     const ids = new Set([...blocking.filter((item) => item.tab === key).map((item) => item.fieldId), ...apiErrors.filter((item) => item.tab === key).map((item) => item.fieldId)]);
     return ids.size;

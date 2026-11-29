@@ -116,3 +116,31 @@ describe('API texts main translated as whole texts', () => {
     }
   });
 });
+
+// The device required-config registry (apps/api/src/infrastructure/required-config/device-required-config.ts):
+// its tab labels, config labels and missing messages reach the device editor as Portuguese API text.
+const requiredConfigTexts = [
+  'Geral', 'Localização', 'Imagens', 'Energia',
+  'Nome', 'Tipo', 'Site ou bastidor', 'Imagem traseira', 'Tomadas de energia',
+  'Indica o nome do equipamento.', 'Escolhe o tipo de equipamento.', 'Seleciona um Site ou bastidor para o equipamento.',
+  'Carrega a imagem traseira do equipamento ou escolhe um modelo que já a tenha.',
+  'Liga pelo menos uma ficha a uma tomada da PDU, ou indica 0 fichas se o equipamento não tem alimentação.',
+];
+
+describe('device required-config registry texts', () => {
+  it.each(requiredConfigTexts)('shows "%s" in every other language', async (api) => {
+    expect(localizeServerText(pt, api)).toBe(api);
+    for (const locale of ['en-US', 'es-ES', 'fr-FR', 'de-DE', 'it-IT'] as const) {
+      if (locale !== 'en-US') await loadLocaleBundle(locale);
+      const shown = localizeServerText(tFor(locale), api);
+      // Spanish "Tipo" and Italian "Nome"/"Tipo" are the same word; everything else must change.
+      if (!['Tipo', 'Nome'].includes(api)) expect(shown, locale).not.toBe(api);
+    }
+    expect(localizeServerText(tFor('en-US'), 'Imagens')).toBe('Images');
+    expect(localizeServerText(tFor('en-US'), 'Carrega a imagem traseira do equipamento ou escolhe um modelo que já a tenha.')).toBe("Upload the device's rear image or choose a model that already has one.");
+  });
+
+  it('labels the Images tab in English when the registry has not loaded', () => {
+    expect(translateMessage('en-US', 'infrastructure.deviceRequirements.tab.images')).toBe('Images');
+  });
+});

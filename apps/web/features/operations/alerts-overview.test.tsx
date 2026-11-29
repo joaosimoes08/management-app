@@ -129,6 +129,15 @@ describe('AlertList', () => {
     await waitFor(() => expect(mocks.bulkOperationalAlerts).toHaveBeenCalledWith({ action: 'SNOOZE', ids: ['a2'], durationHours: 4 }));
   });
 
+  it('shows its own translated text in the banner for a 409 conflict, never the API sentence', () => {
+    const en = (key: string, fallback?: string, params?: Record<string, string | number>) => translateMessage('en-US', key, fallback, params);
+    const response = { action: 'ACKNOWLEDGE' as const, succeeded: 0, failed: 1, results: [{ id: 'a1', ok: false, code: 'CONFLICT', message: 'O alerta está RESOLVED; não é possível reconhecer.' }] };
+    const text = outcomeText(alertOutcome(response as never, new Map([['a1', 'Link down Gi0/1']]), en), en);
+    expect(text).toContain('Link down Gi0/1 (This alert already changed state.)');
+    expect(text).not.toContain('não é possível');
+    expect(outcomeText(alertOutcome(response as never, new Map([['a1', 'Link down Gi0/1']]), pt), pt)).toContain('(Este alerta já mudou de estado.)');
+  });
+
   it('warns and reloads when the API answers that the alert changed state (409 ALERT_STATE_CHANGED)', async () => {
     mocks.bulkOperationalAlerts.mockResolvedValue({ action: 'ACKNOWLEDGE', succeeded: 0, failed: 1, results: [{ id: 'a1', ok: false, code: 'CONFLICT', message: 'O alerta está RESOLVED; não é possível reconhecer.' }] });
     renderList();
