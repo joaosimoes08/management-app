@@ -12,6 +12,7 @@ import { SetupModule } from './setup/setup.module';
 import { IpamModule } from './ipam/ipam.module';
 import { InfrastructureModule } from './infrastructure/infrastructure.module';
 import { SettingsModule } from './settings/settings.module';
+import { MetricsModule } from './metrics/metrics.module';
 import { SnmpModule } from './snmp/snmp.module';
 import { AccessModule } from './access/access.module';
 import { OperationsModule } from './operations/operations.module';
@@ -42,6 +43,7 @@ import { TagsModule } from './tags/tags.module';
     InfrastructureModule,
     SettingsModule,
     SnmpModule,
+    MetricsModule,
     OperationsModule,
     InventoryQualityModule,
     TopologyModule,
