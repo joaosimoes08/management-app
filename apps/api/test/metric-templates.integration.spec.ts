@@ -237,7 +237,7 @@ test('link-time dedupe: a shared source is handed back when its owner is unlinke
   assert.equal(view.items.filter((item) => item.oid === IN_OCTETS).length, 1, 'the Metrics tab lists the source once');
 });
 
-test('a sharing link keeps the owner\'s interval and retention, and the device view says who shares the item (sharedFrom)', async () => {
+test('a sharing link keeps the owner\'s interval and retention, and the device view names the owning template and who shares the item (sharedWith)', async () => {
   const PKTS = '1.3.6.1.2.1.31.1.1.1.11';
   const owner = await service.create(admin, { name: 'IT metrics pkts owner', definition: { items: [{ key: 'own.pkts', name: 'Packets in', oid: PKTS, perInterface: true, valueType: 'COUNTER', unit: 'pps', intervalMinutes: 5, retentionDays: 7 }], rules: [] } });
   const sharer = await service.create(admin, { name: 'IT metrics pkts sharer', definition: {
@@ -251,9 +251,10 @@ test('a sharing link keeps the owner\'s interval and retention, and the device v
   assert.equal(shared.length, 1, 'one poller for the source');
   assert.equal(shared[0].key, 'own.pkts');
   assert.deepEqual([shared[0].intervalMinutes, shared[0].retentionDays], [5, 7], 'the owner\'s interval and retention, not the sharer\'s 15 min / 30 d');
-  assert.deepEqual(shared[0].sharedFrom, { templateId: sharer.id, templateName: 'IT metrics pkts sharer', key: 'share.pkts' });
-  assert.deepEqual(shared[0].sharedWith, [shared[0].sharedFrom]);
-  assert.ok(view.items.filter((item) => item.oid !== PKTS).every((item) => item.sharedFrom === null || item.sharedFrom.templateId !== sharer.id));
+  assert.deepEqual([shared[0].templateId, shared[0].templateName], [owner.id, 'IT metrics pkts owner'], 'the owning template sets the interval');
+  assert.deepEqual(shared[0].sharedWith, [{ templateId: sharer.id, templateName: 'IT metrics pkts sharer', key: 'share.pkts' }]);
+  assert.equal('sharedFrom' in shared[0], false);
+  assert.ok(view.items.filter((item) => item.oid !== PKTS).every((item) => item.sharedWith.every((entry) => entry.templateId !== sharer.id)));
   assert.equal(view.rules.find((rule) => rule.key === 'share.pkts_high')!.itemKey, 'own.pkts');
 });
 

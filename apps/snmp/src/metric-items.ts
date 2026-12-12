@@ -61,7 +61,7 @@ export function counter32MaxDelta(item: CounterContext, seconds: number): number
  * A Counter32 decrease is a wrap only when the previous value was within maxDelta of 2^32, the new one is at most
  * maxDelta, and the wrapped increase itself is at most maxDelta. Anything else (a reboot, a counter clear) is a reset.
  *
- * When maxDelta reaches 2^31 (an octet counter with an unknown speed on intervals over ~34 s, or a fast port) a wrap and
+ * When maxDelta reaches 2^31 (an octet counter with an unknown speed, whose 1.25e8 B/s cap reaches it after ~17 s, or a fast port) a wrap and
  * a reboot can no longer be told apart, so the drop is a reset: a real wrap then loses one sample (an honest gap),
  * whereas a reboot read as a wrap would draw a false spike and could fire an alert. Counter32 octet data is unreliable
  * on fast links; prefer the 64-bit HC counters (ifHCInOctets/ifHCOutOctets), which the built-in templates use.
@@ -202,27 +202,41 @@ const dayStart = (date: Date) => new Date(Math.floor(date.getTime() / 86_400_000
 
 /** Longest span of raw samples aggregated in one transaction. */
 export const ROLLUP_CHUNK_HOURS = 24;
+/** Transaction-scoped advisory lock that serialises rollup chunks across worker replicas and overlapping passes. */
+export const ROLLUP_LOCK_KEY = 830129041;
+/** One chunk's transaction may take this long on a large catch-up (the default interactive timeout is 5 s). */
+const ROLLUP_CHUNK_TIMEOUT_MS = 120_000;
 
 /**
  * Aggregates complete hours of raw samples into HOUR trends, and the days those hours touch into DAY trends (from the
  * hourly rows, weighted by count). Per item it starts at the older of its watermark (rolledUpUntil) and the last
- * ROLLUP_LOOKBACK_HOURS, so hours a missed pass skipped are caught up and late samples are re-aggregated. An item
- * never rolled up (no watermark) starts at the later of its oldest raw sample and now − its retentionDays: older raw
- * rows are past retention and are not aggregated. The span is processed in chunks of at most ROLLUP_CHUNK_HOURS, one
- * transaction each, and every chunk moves the watermark to its end, so an interrupted pass resumes where it stopped.
- * Idempotent (upserts on item, instance, period, bucket). Only OK samples with a value count; gaps stay gaps. UTC.
+ * ROLLUP_LOOKBACK_HOURS, so hours a missed pass skipped are caught up and late samples are re-aggregated; an item never
+ * rolled up starts at its oldest raw sample. Every chunk clamps that start to the first whole hour inside the item's
+ * retention (now − retentionDays, rounded up to the hour): raw rows past retention are never aggregated, and an hour
+ * whose older samples were already pruned is never overwritten with a partial aggregate.
+ *
+ * The span is processed in chunks of at most ROLLUP_CHUNK_HOURS, one transaction each, and every chunk moves the
+ * watermark to its end, so an interrupted pass resumes where it stopped. Each chunk first takes
+ * pg_try_advisory_xact_lock(ROLLUP_LOCK_KEY): while another runner (another worker replica, or an overlapping hourly
+ * pass) holds it, this pass stops (locked: true) and leaves the work to that runner, so no two runs process the same
+ * item at once. Idempotent (upserts on item, instance, period, bucket). Only OK samples with a value count; gaps stay
+ * gaps. Buckets are UTC.
  */
 export async function rollupMetricTrends(prisma: PrismaClient, now = new Date()) {
   const to = hourStart(now);
   const lookback = new Date(to.getTime() - ROLLUP_LOOKBACK_HOURS * 3_600_000);
-  const totals = { hourly: 0, daily: 0, chunks: 0 };
+  const totals = { hourly: 0, daily: 0, chunks: 0, locked: false };
   // The item's start, recomputed per chunk because each chunk moves the watermark. NULL (skipped) for an item with
   // neither a watermark nor samples.
   const bounds = Prisma.sql`
-    SELECT i."id", date_trunc('hour', CASE WHEN i."rolledUpUntil" IS NULL
-      THEN (SELECT GREATEST(min(m."observedAt"), ${now}::timestamp - make_interval(days => i."retentionDays")) FROM "MetricSample" m WHERE m."itemId" = i."id" HAVING count(*) > 0)
-      ELSE LEAST(i."rolledUpUntil", ${lookback}::timestamp) END) AS from_at
-    FROM "MetricItem" i`;
+    SELECT x."id", GREATEST(date_trunc('hour', x.start_at), date_trunc('hour', x.cutoff) + CASE WHEN x.cutoff = date_trunc('hour', x.cutoff) THEN interval '0' ELSE interval '1 hour' END) AS from_at
+    FROM (
+      SELECT i."id", ${now}::timestamp - make_interval(days => i."retentionDays") AS cutoff,
+        CASE WHEN i."rolledUpUntil" IS NULL
+          THEN (SELECT min(m."observedAt") FROM "MetricSample" m WHERE m."itemId" = i."id")
+          ELSE LEAST(i."rolledUpUntil", ${lookback}::timestamp) END AS start_at
+      FROM "MetricItem" i
+    ) x WHERE x.start_at IS NOT NULL`;
   const [first] = await prisma.$queryRaw<{ from_at: Date | null }[]>`SELECT min(b.from_at) AS from_at FROM (${bounds}) b`;
   if (!first?.from_at || first.from_at >= to) return totals;
   for (let chunkStart = first.from_at; chunkStart < to; chunkStart = new Date(chunkStart.getTime() + ROLLUP_CHUNK_HOURS * 3_600_000)) {
@@ -230,16 +244,18 @@ export async function rollupMetricTrends(prisma: PrismaClient, now = new Date())
     // DAY rows for the days this chunk touches, from all of those days' HOUR rows that are complete (< to).
     const dayFrom = dayStart(chunkStart);
     const dayTo = new Date(Math.min(dayStart(new Date(chunkEnd.getTime() - 1)).getTime() + 86_400_000, to.getTime()));
-    const [hourly, daily] = await prisma.$transaction([
-      prisma.$executeRaw`
+    const done = await prisma.$transaction(async (tx) => {
+      const [lock] = await tx.$queryRaw<{ locked: boolean }[]>`SELECT pg_try_advisory_xact_lock(${ROLLUP_LOCK_KEY}::bigint) AS locked`;
+      if (!lock?.locked) return null;
+      const hourly = await tx.$executeRaw`
         WITH bounds AS (${bounds})
         INSERT INTO "MetricTrend" ("id", "itemId", "instance", "period", "bucketStart", "min", "avg", "max", "count")
         SELECT gen_random_uuid(), s."itemId", s."instance", 'HOUR'::"MetricTrendPeriod", date_trunc('hour', s."observedAt"), min(s."value"), avg(s."value"), max(s."value"), count(*)::int
         FROM "MetricSample" s JOIN bounds b ON b."id" = s."itemId"
         WHERE s."observedAt" >= b.from_at AND s."observedAt" >= ${chunkStart} AND s."observedAt" < ${chunkEnd} AND s."outcome" = 'OK' AND s."value" IS NOT NULL
         GROUP BY s."itemId", s."instance", date_trunc('hour', s."observedAt")
-        ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`,
-      prisma.$executeRaw`
+        ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`;
+      const daily = await tx.$executeRaw`
         WITH bounds AS (${bounds})
         INSERT INTO "MetricTrend" ("id", "itemId", "instance", "period", "bucketStart", "min", "avg", "max", "count")
         SELECT gen_random_uuid(), t."itemId", t."instance", 'DAY'::"MetricTrendPeriod", date_trunc('day', t."bucketStart"), min(t."min"), sum(t."avg" * t."count") / sum(t."count"), max(t."max"), sum(t."count")::int
@@ -247,11 +263,13 @@ export async function rollupMetricTrends(prisma: PrismaClient, now = new Date())
         WHERE t."period" = 'HOUR' AND t."bucketStart" >= date_trunc('day', b.from_at) AND t."bucketStart" >= ${dayFrom} AND t."bucketStart" < ${dayTo}
           AND date_trunc('day', b.from_at) < ${chunkEnd}
         GROUP BY t."itemId", t."instance", date_trunc('day', t."bucketStart")
-        ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`,
-      prisma.$executeRaw`UPDATE "MetricItem" SET "rolledUpUntil" = ${chunkEnd} WHERE "rolledUpUntil" IS NULL OR "rolledUpUntil" < ${chunkEnd}`,
-    ]);
-    totals.hourly += hourly;
-    totals.daily += daily;
+        ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`;
+      await tx.$executeRaw`UPDATE "MetricItem" SET "rolledUpUntil" = ${chunkEnd} WHERE "rolledUpUntil" IS NULL OR "rolledUpUntil" < ${chunkEnd}`;
+      return { hourly, daily };
+    }, { timeout: ROLLUP_CHUNK_TIMEOUT_MS });
+    if (!done) { totals.locked = true; break; }
+    totals.hourly += done.hourly;
+    totals.daily += done.daily;
     totals.chunks += 1;
   }
   return totals;

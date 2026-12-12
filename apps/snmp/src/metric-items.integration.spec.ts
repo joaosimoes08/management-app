@@ -131,20 +131,21 @@ describe('template metric collection against a controlled agent', { skip }, () =
   });
 
   it('pruning first rolls up hours a missed pass skipped (beyond the 72 h lookback), then deletes only rolled-up raw rows', async () => {
-    const item = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'sys.uptime', name: 'Uptime', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 1 } });
+    const item = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'sys.uptime', name: 'Uptime', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 7 } });
     const now = new Date('2026-12-12T12:30:00Z');
     const hoursAgo = (hours: number) => new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000 - hours * 3_600_000 + 60_000);
     // Watermark 100 h back: rollup passes missed for ~4 days (beyond the 72 h lookback).
     await prisma.metricItem.update({ where: { id: item.id }, data: { rolledUpUntil: hoursAgo(100) } });
     await prisma.metricSample.createMany({ data: [
+      { itemId: item.id, instance: '', observedAt: hoursAgo(250), value: 3, outcome: 'OK' },
       { itemId: item.id, instance: '', observedAt: hoursAgo(90), value: 5, outcome: 'OK' },
       { itemId: item.id, instance: '', observedAt: hoursAgo(2), value: 7, outcome: 'OK' },
     ] });
     const result = await pruneMetricHistory(prisma, now);
     assert.ok(result.trends.hourly >= 2);
     const hourly = await prisma.metricTrend.findMany({ where: { itemId: item.id, period: 'HOUR' }, orderBy: { bucketStart: 'asc' } });
-    assert.deepEqual(hourly.map((trend) => trend.avg), [5, 7], 'the 90-hour-old hour was rolled up before its raw row went');
-    assert.deepEqual((await prisma.metricSample.findMany({ where: { itemId: item.id } })).map((sample) => sample.value), [7], 'raw past the 1-day retention is gone');
+    assert.deepEqual(hourly.map((trend) => trend.avg), [5, 7], 'the 90-hour-old hour is rolled up; the 250-hour-old one is past the 7-day retention');
+    assert.deepEqual((await prisma.metricSample.findMany({ where: { itemId: item.id }, orderBy: { observedAt: 'asc' } })).map((sample) => sample.value), [5, 7], 'raw past the 7-day retention is gone');
     const after = await prisma.metricItem.findUniqueOrThrow({ where: { id: item.id } });
     assert.equal(after.rolledUpUntil!.toISOString(), '2026-12-12T12:00:00.000Z');
 
@@ -162,5 +163,39 @@ describe('template metric collection against a controlled agent', { skip }, () =
     assert.deepEqual((await prisma.metricSample.findMany({ where: { itemId: fresh.id } })).map((sample) => sample.value), [11], 'only raw past the 7-day retention went');
     // A steady-state pass only re-aggregates the 72 h lookback: 3 chunks.
     assert.equal((await rollupMetricTrends(prisma, now)).chunks, 3);
+  });
+
+  it('a later chunk never aggregates samples older than the item retention, and a held rollup lock skips the pass', async () => {
+    const now = new Date('2026-12-12T12:30:00Z');
+    const hoursAgo = (hours: number) => new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000 - hours * 3_600_000 + 60_000);
+    // B (7-day retention, 160 h of raw) makes the pass start ~160 h back; A keeps 1 day. After the first chunk A has a
+    // watermark (136 h back), so without the per-chunk clamp the chunk covering 112–88 h would aggregate A's 100-hour-old row.
+    const [itemA, itemB] = await Promise.all([
+      prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'clamp.short', name: 'Short retention', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 1 } }),
+      prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'clamp.long', name: 'Long retention', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 7 } }),
+    ]);
+    await prisma.metricSample.createMany({ data: [
+      { itemId: itemB.id, instance: '', observedAt: hoursAgo(160), value: 3, outcome: 'OK' },
+      { itemId: itemA.id, instance: '', observedAt: hoursAgo(100), value: 1, outcome: 'OK' },
+      { itemId: itemA.id, instance: '', observedAt: hoursAgo(20), value: 2, outcome: 'OK' },
+    ] });
+    const result = await rollupMetricTrends(prisma, now);
+    assert.ok(result.chunks >= 7, `the pass starts at B's 160-hour-old sample, got ${result.chunks} chunks`);
+    assert.equal(result.locked, false);
+    const trendsOf = (itemId: string, period: 'HOUR' | 'DAY') => prisma.metricTrend.findMany({ where: { itemId, period }, orderBy: { bucketStart: 'asc' } });
+    assert.deepEqual((await trendsOf(itemA.id, 'HOUR')).map((trend) => trend.avg), [2], 'the 100-hour-old row is past the 1-day retention in every chunk');
+    assert.deepEqual((await trendsOf(itemA.id, 'DAY')).map((trend) => trend.avg), [2]);
+    assert.deepEqual((await trendsOf(itemB.id, 'HOUR')).map((trend) => trend.avg), [3]);
+
+    // Another runner holds the rollup lock: this pass leaves the work to it and moves no watermark.
+    const before = await prisma.metricItem.findUniqueOrThrow({ where: { id: itemA.id } });
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(830129041::bigint)`;
+      const skipped = await rollupMetricTrends(prisma, new Date(now.getTime() + 3_600_000));
+      assert.deepEqual(skipped, { hourly: 0, daily: 0, chunks: 0, locked: true });
+    }, { timeout: 30_000 });
+    assert.equal((await prisma.metricItem.findUniqueOrThrow({ where: { id: itemA.id } })).rolledUpUntil!.getTime(), before.rolledUpUntil!.getTime());
+    // Released: the next pass runs.
+    assert.equal((await rollupMetricTrends(prisma, new Date(now.getTime() + 3_600_000))).locked, false);
   });
 });

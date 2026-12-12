@@ -41,7 +41,7 @@ function invalid(fields: FieldError[], code = 'METRIC_TEMPLATE_INVALID', message
  * Link-time dedupe: an item whose data source (OID, per-interface, value type, scale) is already polled by an enabled,
  * active item of an older link on the same device is not created again; this link's rules use that item instead. The
  * oldest link polling a source owns it (its key, interval, retention and overrides apply; the sharing link's own interval
- * and retention for that key are not used). The device view lists who shares an item (sharedFrom / sharedWith). When the
+ * and retention for that key are not used). The device view shows an item's owning template (templateId / templateName) and the templates sharing it (sharedWith). When the
  * owner stops polling it (unlink, propagation, override), reapplySiblings hands the source back to the remaining links.
  */
 export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefinition, version: number, now = new Date()): Promise<ApplyResult> {
@@ -438,8 +438,8 @@ export class MetricTemplatesService implements OnModuleInit {
           templateId: item.linkId ? templateByLink.get(item.linkId)?.id ?? null : null, templateName: item.linkId ? templateByLink.get(item.linkId)?.name ?? null : null,
           overriddenFields: Object.keys((item.linkId ? overridesByLink.get(item.linkId)?.items?.[item.key] : undefined) ?? {}),
           // Other linked templates whose key reads this item's source: they use this item (and its interval and
-          // retention) instead of polling it again. sharedFrom is the first (oldest link); sharedWith lists them all.
-          sharedFrom: sharedWith.get(item.id)?.[0] ?? null, sharedWith: sharedWith.get(item.id) ?? [],
+          // retention) instead of polling it again, oldest link first. The owner is templateId / templateName above.
+          sharedWith: sharedWith.get(item.id) ?? [],
           instances: item.instances.map((instance) => ({
             instance: instance.instance, label: instance.label, adminUp: instance.adminUp, value: fresh(instance) ? instance.lastValue : null,
             lastOutcome: instance.lastOutcome, lastObservedAt: instance.lastObservedAt, lastOkAt: instance.lastOkAt,
