@@ -646,6 +646,9 @@ model Device {
   snmpHealth                SnmpDeviceHealth?
   snmpHealthSamples         SnmpDeviceHealthSample[]
   snmpHealthThreshold       SnmpHealthThreshold?
+  metricTemplateLinks       MetricTemplateLink[]
+  metricItems               MetricItem[]
+  metricAlertRules          MetricAlertRule[]
   snmpTraps                 SnmpTrapEvent[]
   snmpDrifts                SnmpDrift[]
   topologyProposals         TopologyProposal[]
@@ -2234,4 +2237,239 @@ model BackgroundTaskRun {
   lastDurationMs Int?
   lastSummary    Json?
   updatedAt      DateTime  @default(now()) @updatedAt
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Metrics, alert rules and templates (MVP, spec civernode-metrics-templates). SNMP-backed numeric scalar items collected
+// inside the existing SNMP poll, raw history with retention, hourly/daily trends, threshold rules that feed the existing
+// OperationalAlert pipeline (source SNMP_METRIC), and versioned templates linked to devices with per-device overrides.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// GAUGE stores the polled number (times scale). COUNTER stores the per-second rate between two polls (Counter32 wrap
+/// handled; a decrease is recorded as COUNTER_RESET without a value).
+enum MetricValueType {
+  GAUGE
+  COUNTER
+}
+
+/// Why a sample has (or has no) value. Only OK carries a value; the rest are gaps, never zero.
+enum MetricSampleOutcome {
+  OK
+  TIMEOUT
+  NO_SUCH_OBJECT
+  INVALID_VALUE
+  COUNTER_RESET
+  ERROR
+}
+
+enum MetricRuleFunction {
+  LAST
+  AVG
+  MIN
+  MAX
+}
+
+enum MetricRuleOperator {
+  GT
+  GE
+  LT
+  LE
+  EQ
+  NE
+}
+
+enum MetricRuleStateValue {
+  OK
+  PROBLEM
+  NO_DATA
+}
+
+enum MetricTrendPeriod {
+  HOUR
+  DAY
+}
+
+/// A reusable bundle of item and rule definitions. Edits create a new MetricTemplateVersion; built-in templates
+/// (builtInKey set) are maintained by the API and cannot be edited or deleted, only cloned.
+model MetricTemplate {
+  id             String                  @id @default(uuid()) @db.Uuid
+  name           String                  @unique
+  description    String?
+  builtInKey     String?                 @unique
+  currentVersion Int                     @default(1)
+  /// Concurrency token: increases on every save (name, description or definition); PUT expectedRevision is checked against it.
+  revision       Int                     @default(1)
+  createdById    String?                 @db.Uuid
+  updatedById    String?                 @db.Uuid
+  versions       MetricTemplateVersion[]
+  links          MetricTemplateLink[]
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+}
+
+/// Immutable snapshot of a template's items and rules ({ items: [...], rules: [...], unsupportedItems: [...] }).
+model MetricTemplateVersion {
+  id          String         @id @default(uuid()) @db.Uuid
+  templateId  String         @db.Uuid
+  version     Int
+  definition  Json
+  changeNote  String?
+  createdById String?        @db.Uuid
+  template    MetricTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  createdAt   DateTime       @default(now())
+
+  @@unique([templateId, version])
+}
+
+/// A template applied to one device: the version last applied, and the device's own overrides keyed by stable item
+/// and rule keys ({ items: { <key>: {...} }, rules: { <key>: {...} } }), which survive propagation.
+model MetricTemplateLink {
+  id               String            @id @default(uuid()) @db.Uuid
+  templateId       String            @db.Uuid
+  deviceId         String            @db.Uuid
+  appliedVersion   Int
+  overrides        Json              @default("{}")
+  lastPropagatedAt DateTime?
+  lastErrorCode    String?
+  createdById      String?           @db.Uuid
+  template         MetricTemplate    @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  device           Device            @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  items            MetricItem[]
+  rules            MetricAlertRule[]
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@unique([templateId, deviceId])
+  @@index([deviceId])
+}
+
+/// A device's metric item, materialised from a template link (template value merged with the device override).
+/// archivedAt is set when the item leaves the template or the template is unlinked: polling stops, history stays.
+model MetricItem {
+  id              String               @id @default(uuid()) @db.Uuid
+  deviceId        String               @db.Uuid
+  linkId          String?              @db.Uuid
+  key             String
+  name            String
+  oid             String
+  /// Interface column: the poller appends each discovered ifIndex (instance) to the OID.
+  perInterface    Boolean              @default(false)
+  valueType       MetricValueType      @default(GAUGE)
+  /// Multiplier applied to the raw value (e.g. 0.01 for TimeTicks to seconds).
+  scale           Float                @default(1)
+  unit            String               @default("")
+  intervalMinutes Int                  @default(5)
+  retentionDays   Int                  @default(7)
+  enabled         Boolean              @default(true)
+  archivedAt      DateTime?
+  lastPolledAt    DateTime?
+  /// Rollup watermark: raw samples before this hour are aggregated into HOUR trends; raw pruning never goes past it.
+  rolledUpUntil   DateTime?
+  device          Device               @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  link            MetricTemplateLink?  @relation(fields: [linkId], references: [id], onDelete: SetNull)
+  instances       MetricItemInstance[]
+  samples         MetricSample[]
+  trends          MetricTrend[]
+  rules           MetricAlertRule[]
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@unique([deviceId, key])
+  @@index([linkId])
+}
+
+/// Latest reading per item instance ("" for scalars, the ifIndex for interface items), plus the raw counter value
+/// needed for the next rate and the interface's admin state (for rules that ignore admin-down ports).
+model MetricItemInstance {
+  id             String              @id @default(uuid()) @db.Uuid
+  itemId         String              @db.Uuid
+  instance       String              @default("")
+  label          String?
+  adminUp        Boolean?
+  lastObservedAt DateTime
+  lastOutcome    MetricSampleOutcome
+  lastValue      Float?
+  lastRaw        String?
+  lastOkAt       DateTime?
+  item           MetricItem          @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, instance])
+}
+
+/// Raw history, one row per poll and instance. Removed after the item's retentionDays (trends stay).
+model MetricSample {
+  id         String              @id @default(uuid()) @db.Uuid
+  itemId     String              @db.Uuid
+  instance   String              @default("")
+  observedAt DateTime
+  value      Float?
+  outcome    MetricSampleOutcome
+  item       MetricItem          @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, instance, observedAt])
+  @@index([observedAt])
+}
+
+/// Hourly and daily min/avg/max/count of OK samples. Hourly kept 90 days, daily 730 days.
+model MetricTrend {
+  id          String            @id @default(uuid()) @db.Uuid
+  itemId      String            @db.Uuid
+  instance    String            @default("")
+  period      MetricTrendPeriod
+  bucketStart DateTime
+  min         Float
+  avg         Float
+  max         Float
+  count       Int
+  item        MetricItem        @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([itemId, instance, period, bucketStart])
+  @@index([period, bucketStart])
+}
+
+/// A threshold rule on one item of one device: fn(item over windowMinutes) <operator> threshold opens a problem; the
+/// separate recovery predicate (default: the problem predicate is false) closes it. noDataMinutes without an OK sample
+/// raises a no-data problem. Alerts go through OperationalAlert (source SNMP_METRIC).
+model MetricAlertRule {
+  id                String                   @id @default(uuid()) @db.Uuid
+  deviceId          String                   @db.Uuid
+  itemId            String                   @db.Uuid
+  linkId            String?                  @db.Uuid
+  key               String
+  name              String
+  function          MetricRuleFunction       @default(LAST)
+  windowMinutes     Int                      @default(0)
+  operator          MetricRuleOperator?
+  threshold         Float?
+  recoveryOperator  MetricRuleOperator?
+  recoveryThreshold Float?
+  noDataMinutes     Int?
+  severity          OperationalAlertSeverity @default(WARNING)
+  /// Interface items: skip instances whose port is administratively down.
+  ignoreAdminDown   Boolean                  @default(false)
+  enabled           Boolean                  @default(true)
+  archivedAt        DateTime?
+  device            Device                   @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  item              MetricItem               @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  link              MetricTemplateLink?      @relation(fields: [linkId], references: [id], onDelete: SetNull)
+  states            MetricRuleState[]
+  createdAt         DateTime                 @default(now())
+  updatedAt         DateTime                 @updatedAt
+
+  @@unique([deviceId, key])
+  @@index([itemId])
+}
+
+/// Evaluation state per rule and instance, written by the reconciler; drives open/resolve without duplicates.
+model MetricRuleState {
+  id              String               @id @default(uuid()) @db.Uuid
+  ruleId          String               @db.Uuid
+  instance        String               @default("")
+  state           MetricRuleStateValue
+  since           DateTime
+  lastValue       Float?
+  lastEvaluatedAt DateTime
+  rule            MetricAlertRule      @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@unique([ruleId, instance])
 }

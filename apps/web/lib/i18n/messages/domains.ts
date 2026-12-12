@@ -11,6 +11,7 @@ export { discovery } from './discovery';
 export { help } from './help';
 export { infrastructure } from './infrastructure';
 export { ipam } from './ipam';
+export { metrics } from './metrics';
 export { netapp } from './netapp';
 export { operations } from './operations';
 export { portal } from './portal';

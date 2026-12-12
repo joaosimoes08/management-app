@@ -28,7 +28,7 @@ export const severityName = (severity: string, t: Translate) => {
 export const severityMeaning = (severity: string, t: Translate) => (has(SEVERITY_ORDER, severity) ? t(`operations.severityMeaning.${severity}`) : undefined);
 
 /** Sources the back end raises. Unknown sources show their code. */
-export const ALERT_SOURCES = ['SNMP_TRAP', 'SNMP_TRAP_SOURCE', 'SNMP_INTERFACE', 'SNMP_POLL', 'SNMP_DRIFT', 'CAPACITY', 'DISCOVERY', 'INVENTORY_QUALITY', 'SYSTEM_HEALTH', 'SNMP_HEALTH'];
+export const ALERT_SOURCES = ['SNMP_TRAP', 'SNMP_TRAP_SOURCE', 'SNMP_INTERFACE', 'SNMP_POLL', 'SNMP_DRIFT', 'CAPACITY', 'DISCOVERY', 'INVENTORY_QUALITY', 'SYSTEM_HEALTH', 'SNMP_HEALTH', 'SNMP_METRIC'];
 export const isKnownAlertSource = (source: string) => has(ALERT_SOURCES, source);
 
 export const alertSourceLabel = (source: string, t: Translate) => (isKnownAlertSource(source) ? t(`operations.alerts.source.${source}`) : source);

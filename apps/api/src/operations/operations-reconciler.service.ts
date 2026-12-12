@@ -8,6 +8,7 @@ import { snmpPollingStopReason } from '../snmp/snmp-fleet.service';
 import { collectInterfaceAlerts, INTERFACE_ALERT_SOURCE } from './interface-alerts';
 import { CAPACITY_ALERT_SOURCE, collectCapacityAlerts } from './capacity-alerts';
 import { collectHealthAlerts, HEALTH_ALERT_SOURCE } from './health-alerts';
+import { collectMetricAlerts, METRIC_ALERT_INTERVAL_MS, METRIC_ALERT_SOURCE } from '../metrics/metric-evaluation';
 
 /** Round 2 #7: interface alerts read snapshots and observations, so they are recomputed at most once a minute. */
 const INTERFACE_ALERT_INTERVAL_MS = 60_000;
@@ -30,6 +31,7 @@ export class OperationsReconcilerService implements OnModuleInit, OnModuleDestro
   private interfaceAlertsAt = 0;
   private lastCapacityAt = 0;
   private healthAlertsAt = 0;
+  private metricAlertsAt = 0;
   private readonly logger = new Logger('OperationsReconciler');
   private readonly queue = new Queue('discovery', { connection: this.connection() });
   constructor(private readonly prisma: PrismaClient, private readonly operations: OperationsService) {}
@@ -102,6 +104,15 @@ export class OperationsReconcilerService implements OnModuleInit, OnModuleDestro
       await this.stage(HEALTH_ALERT_SOURCE, async () => {
         const health = await collectHealthAlerts(this.prisma);
         await this.operations.reconcileSource(HEALTH_ALERT_SOURCE, health.candidates, undefined, false, health.resolveKeys);
+      });
+    }
+    // Metrics templates: template alert rules over collected samples, once a minute. Every open SNMP_METRIC alert that
+    // is not a current candidate (rule recovered, disabled, archived or unlinked) resolves; capped ones stay as they are.
+    if (Date.now() - this.metricAlertsAt >= METRIC_ALERT_INTERVAL_MS) {
+      this.metricAlertsAt = Date.now();
+      await this.stage(METRIC_ALERT_SOURCE, async () => {
+        const metric = await collectMetricAlerts(this.prisma);
+        await this.operations.reconcileSource(METRIC_ALERT_SOURCE, metric.candidates, undefined, true, [], metric.stillActiveKeys);
       });
     }
     if (Date.now() - this.lastCapacityAt >= CAPACITY_ALERT_INTERVAL_MS) {

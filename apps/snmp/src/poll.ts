@@ -7,6 +7,7 @@ import { EndpointTables, pollEndpoints } from './endpoints';
 import { DeviceLocks } from './locks';
 import { ObservedNeighbor, observedNeighbors, pollFallbackNeighbors } from './neighbors';
 import { log, publicErrorCode } from './log';
+import { collectTemplateMetrics } from './metric-items';
 
 /** Extra time past the device timeout before the worker gives up on a credential test request. */
 export const CREDENTIAL_TEST_DEADLINE_MARGIN_MS = 2_000;
@@ -86,9 +87,11 @@ export class PollProcessor {
         await this.createTopologyProposals(job.deviceId, snapshot.id, result.interfaces, existingInterfaces, job.device.siteId);
         const healthStatus = await this.storeHealth(job.deviceId, job.id, session, result.system);
         const endpoints = await this.storeEndpoints(job.deviceId, job.id, session, result.interfaces);
+        // Metrics templates: due template items, same session and lock; best effort (never fails the poll).
+        const templateMetrics = await collectTemplateMetrics(this.prisma, job.deviceId, session, result.interfaces);
         const nextPollAt = new Date(Date.now() + config.intervalMinutes * 60 * 1000);
         await this.prisma.$transaction([
-          this.prisma.snmpJob.update({ where: { id: job.id }, data: { status: 'COMPLETED', completedAt: new Date(), result: { snapshotId: snapshot.id, interfaceCount: result.interfaces.length, healthStatus, endpoints } } }),
+          this.prisma.snmpJob.update({ where: { id: job.id }, data: { status: 'COMPLETED', completedAt: new Date(), result: { snapshotId: snapshot.id, interfaceCount: result.interfaces.length, healthStatus, endpoints, templateMetrics } } }),
           this.prisma.snmpDeviceConfig.update({ where: { id: config.id }, data: { lastPollAt: new Date(), nextPollAt, lastStatus: 'COMPLETED', lastErrorCode: null, consecutiveFailures: 0 } }),
           this.prisma.snmpCredential.update({ where: { id: job.credential!.id }, data: { lastUsedAt: new Date() } }),
           this.prisma.auditLog.create({ data: { userId: job.requestedBy, action: 'SNMP_POLL_COMPLETED', entityType: 'Device', entityId: job.deviceId, metadata: { jobId: job.id, credentialId: job.credential!.id, snapshotId: snapshot.id, interfaceCount: result.interfaces.length } } }),

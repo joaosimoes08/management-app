@@ -457,6 +457,7 @@ export const messages: LocaleBundle['messages'] = {
   "alerts.source.INVENTORY_QUALITY": "Calidad del inventario",
   "alerts.source.SYSTEM_HEALTH": "Salud del sistema",
   "alerts.source.SNMP_HEALTH": "Salud del dispositivo",
+  "alerts.source.SNMP_METRIC": "Umbral de métrica SNMP",
   "groupB.assets.bulkDescription": "{selected} activos seleccionados · {reviews} revisiones de la semana actual. Cada revisión se registra como «Los datos son correctos», sin notas.",
   "groupB.assets.olderWeeks.one": "{count} activo tiene semanas anteriores pendientes de revisión. Revíselas individualmente en el historial.",
   "groupB.assets.olderWeeks.other": "{count} activos tienen semanas anteriores pendientes de revisión. Revíselas individualmente en el historial.",
