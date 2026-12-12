@@ -11,7 +11,7 @@ const pt = (key: string, fallback?: string, params?: Record<string, string | num
 vi.mock('@/lib/api/client', () => ({ apiFetch: vi.fn() }));
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ hasRole: (role: string) => role === 'ADMIN' }) }));
 vi.mock('@/lib/site-context', () => ({ useSiteContext: () => ({ siteId: 'site-1', activeSite: { id: 'site-1', name: 'Lisboa' }, loading: false }) }));
-vi.mock('@/components/layout/app-shell', () => ({ PageShell: ({ children }: { children: ReactNode }) => <>{children}</> }));
+vi.mock('@/components/layout/app-shell', () => ({ PageShell: ({ children }: { children: ReactNode }) => <>{children}</>, PageToolbarPortal: ({ children }: { children: ReactNode }) => <>{children}</> }));
 const mockedFetch = vi.mocked(apiFetch);
 const wrap = (node: ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
 
@@ -32,7 +32,7 @@ function route(attachable: unknown[]) {
   });
 }
 
-beforeEach(() => { mockedFetch.mockReset(); window.history.replaceState(null, '', '/snmp?view=device&deviceId=dev-1'); });
+beforeEach(() => { mockedFetch.mockReset(); window.history.replaceState(null, '', '/snmp?view=device&deviceId=dev-1&tab=settings'); });
 afterEach(cleanup);
 
 describe('SNMP SET attach to a change plan (Step 30)', () => {

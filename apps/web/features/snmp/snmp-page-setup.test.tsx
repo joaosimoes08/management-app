@@ -9,7 +9,7 @@ vi.mock('@/lib/api/client', () => ({ apiFetch: vi.fn() }));
 const roles = { current: ['ADMIN'] as string[] };
 vi.mock('@/lib/auth', () => ({ useAuth: () => ({ hasRole: (role: string) => roles.current.includes(role) }) }));
 vi.mock('@/lib/site-context', () => ({ useSiteContext: () => ({ siteId: 'site-1', activeSite: { id: 'site-1', name: 'Lisboa' }, loading: false }) }));
-vi.mock('@/components/layout/app-shell', () => ({ PageShell: ({ children, moduleTabs, actions }: { children: ReactNode; moduleTabs?: ReactNode; actions?: ReactNode }) => <>{moduleTabs}{actions}{children}</> }));
+vi.mock('@/components/layout/app-shell', () => ({ PageShell: ({ children, moduleTabs, actions }: { children: ReactNode; moduleTabs?: ReactNode; actions?: ReactNode }) => <>{moduleTabs}{actions}{children}</>, PageToolbarPortal: ({ children }: { children: ReactNode }) => <>{children}</> }));
 const mockedFetch = vi.mocked(apiFetch);
 const wrap = (node: ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
 
@@ -17,7 +17,7 @@ const device = { id: 'd1', name: 'core-sw-01', type: 'SWITCH', managementIp: '10
 const receiver = { listenAll: true, selectedInterfaceIds: [], interfaces: [{ id: 'eth0', instanceId: 'h', name: 'eth0', address: '10.0.0.5', internal: false, lastSeenAt: '2026-11-23T10:00:00.000Z' }], engineId: '800000090300AABBCCDDEEFF', engineIdSource: 'STORED', trapPort: 162, v2cAllowed: false, refreshSeconds: 30 };
 const overview = (patch: Record<string, unknown> = {}) => ({ config: null, credentials: [{ id: 'c1', purpose: 'READ', version: 'V3', username: 'netops', authProtocol: 'SHA256', privProtocol: 'AES128', configured: true }], latestSnapshot: null, jobs: [], drifts: [], traps: [], lastTrapReceivedAt: null, setEnabled: false, ...patch });
 
-beforeEach(() => { mockedFetch.mockReset(); roles.current = ['ADMIN']; window.history.replaceState(null, '', '/snmp?deviceId=d1'); });
+beforeEach(() => { mockedFetch.mockReset(); roles.current = ['ADMIN']; window.history.replaceState(null, '', '/snmp?deviceId=d1&tab=settings'); });
 afterEach(cleanup);
 
 describe('SNMP device view: Phase 1 setup', () => {
@@ -142,6 +142,7 @@ describe('SNMP device view: Phase 1 setup', () => {
       if (url.startsWith('/api/v1/snmp/devices/d1/metrics')) return { days: 7, expectedIntervalMinutes: null, selectedInterfaceIndex: null, interfaces: [], availability: [], interfacesHistory: [] };
       return {};
     });
+    window.history.replaceState(null, '', '/snmp?deviceId=d1&tab=events');
     wrap(<SnmpPage />);
     expect(await screen.findByText('Trap de fabricante')).toBeInTheDocument();
     expect(screen.getByText('Processada')).toHaveAttribute('data-status', 'PROCESSED');

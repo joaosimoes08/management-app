@@ -458,6 +458,7 @@ export const messages: LocaleBundle['messages'] = {
   'alerts.source.INVENTORY_QUALITY': 'Qualità dell\'inventario',
   'alerts.source.SYSTEM_HEALTH': 'Stato di salute del sistema',
   'alerts.source.SNMP_HEALTH': 'Stato di salute del dispositivo',
+  'alerts.source.SNMP_METRIC': 'Soglia metrica SNMP',
   'groupB.assets.bulkDescription': '{selected} asset selezionati · {reviews} verifiche della settimana corrente. Ogni verifica viene registrata come “I dati sono corretti”, senza note.',
   'groupB.assets.olderWeeks.one': '{count} asset ha settimane precedenti da verificare. Le verifichi singolarmente nella cronologia.',
   'groupB.assets.olderWeeks.other': '{count} asset hanno settimane precedenti da verificare. Le verifichi singolarmente nella cronologia.',
