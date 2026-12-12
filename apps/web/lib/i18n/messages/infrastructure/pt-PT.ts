@@ -397,6 +397,8 @@ export const messages = {
   'infrastructure.locationControls.createNewRoom': 'Criar nova Sala',
   'infrastructure.locationControls.editRoom': 'Editar sala',
   'infrastructure.locationControls.loading': 'A carregar…',
+  'infrastructure.locationControls.selectABuildingToEdit': 'Seleciona um edifício para o editar',
+  'infrastructure.locationControls.selectARoomToEdit': 'Seleciona uma sala para a editar',
   'infrastructure.permissionsTab.physicalMap': 'Mapa físico',
   'infrastructure.racksTab.couldNotPreviewTheEquipment': 'Não foi possível pré-visualizar a posição do equipamento.',
   'infrastructure.racksTab.couldNotUpdateTheEquipment': 'Não foi possível atualizar a localização do equipamento.',
