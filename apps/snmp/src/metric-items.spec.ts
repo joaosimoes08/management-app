@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as snmp from 'net-snmp';
-import { isDue, itemTargets, METRIC_GET_BATCH, readingFromVarbind, readTargets } from './metric-items';
+import { counter32MaxDelta, isDue, isOctetCounter, itemTargets, METRIC_GET_BATCH, readingFromVarbind, readTargets } from './metric-items';
 
 const now = new Date('2026-12-12T12:00:00Z');
 const secondsAgo = (seconds: number) => new Date(now.getTime() - seconds * 1000);
 const gauge = { valueType: 'GAUGE' as const, scale: 1 };
 const counter = { valueType: 'COUNTER' as const, scale: 1 };
+/** if.in_octets on a 10 Mbit/s interface, 5-min interval: a plausible wrap is at most 1.25e6 B/s × 300 s × 1.1 = 412.5 MB. */
+const octets = { valueType: 'COUNTER' as const, scale: 1, oid: '1.3.6.1.2.1.2.2.1.10', unit: 'B/s', intervalMinutes: 5, speedMbps: 10 };
+/** The built-in sw.if.in_errors: not an octet counter, so a Counter32 decrease is always a reset. */
+const inErrors = { valueType: 'COUNTER' as const, scale: 1, oid: '1.3.6.1.2.1.2.2.1.14', unit: 'errors/s', intervalMinutes: 5, speedMbps: 10 };
+const c32 = (value: number) => ({ type: snmp.ObjectType.Counter32, value });
 
 test('due: never polled, or the interval (minus 30 s slack) has passed', () => {
   assert.equal(isDue({ intervalMinutes: 5, lastPolledAt: null }, now), true);
@@ -15,8 +20,8 @@ test('due: never polled, or the interval (minus 30 s slack) has passed', () => {
 });
 
 test('targets: scalars read themselves, interface items read column.ifIndex with the interface name', () => {
-  assert.deepEqual(itemTargets({ oid: '1.3.6.1.2.1.1.3.0', perInterface: false }, []), [{ oid: '1.3.6.1.2.1.1.3.0', instance: '', label: null, adminUp: null }]);
-  assert.deepEqual(itemTargets({ oid: '1.3.6.1.2.1.2.2.1.8', perInterface: true }, [{ ifIndex: 3, name: 'Gi0/3', adminUp: false }]), [{ oid: '1.3.6.1.2.1.2.2.1.8.3', instance: '3', label: 'Gi0/3', adminUp: false }]);
+  assert.deepEqual(itemTargets({ oid: '1.3.6.1.2.1.1.3.0', perInterface: false }, []), [{ oid: '1.3.6.1.2.1.1.3.0', instance: '', label: null, adminUp: null, speedMbps: null }]);
+  assert.deepEqual(itemTargets({ oid: '1.3.6.1.2.1.2.2.1.8', perInterface: true }, [{ ifIndex: 3, name: 'Gi0/3', adminUp: false, speedMbps: 1000 }]), [{ oid: '1.3.6.1.2.1.2.2.1.8.3', instance: '3', label: 'Gi0/3', adminUp: false, speedMbps: 1000 }]);
   assert.equal(itemTargets({ oid: '1.3.6.1.2.1.2.2.1.8', perInterface: true }, Array.from({ length: 300 }, (_, i) => ({ ifIndex: i + 1 }))).length, 128);
 });
 
@@ -33,7 +38,7 @@ test('counter: first read primes, then a per-second rate; Counter32 wrap is corr
   const previous = { lastRaw: '1000', lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
   assert.deepEqual(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 31000 }, counter, previous, now), { outcome: 'OK', value: 100, raw: '31000' });
   const nearWrap = { ...previous, lastRaw: String(2 ** 32 - 1000) };
-  assert.deepEqual(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 2000 }, counter, nearWrap, now), { outcome: 'OK', value: 10, raw: '2000' });
+  assert.deepEqual(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 2000 }, octets, nearWrap, now), { outcome: 'OK', value: 10, raw: '2000' });
   const big = { ...previous, lastRaw: '90000000000' };
   assert.equal(readingFromVarbind({ type: snmp.ObjectType.Counter64, value: Buffer.from('0100', 'hex') }, counter, big, now).outcome, 'COUNTER_RESET');
   // Counter64 arrives as a big-endian buffer.
@@ -43,20 +48,55 @@ test('counter: first read primes, then a per-second rate; Counter32 wrap is corr
 
 test('Counter32: a reboot (1,000,000 → 100) is a reset that re-primes, not a 14 M/s wrap', () => {
   const previous = { lastRaw: '1000000', lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
-  assert.deepEqual(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 100 }, counter, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '100' });
-  // Just below half the range is still a reboot when the previous value was low (wrapped delta ≥ 2^31).
+  assert.deepEqual(readingFromVarbind(c32(100), octets, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '100' });
   const mid = { ...previous, lastRaw: String(2 ** 31) };
-  assert.equal(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 0 }, counter, mid, now).outcome, 'COUNTER_RESET');
+  assert.equal(readingFromVarbind(c32(0), octets, mid, now).outcome, 'COUNTER_RESET');
   // The re-primed raw gives a normal rate on the next read.
   const reprimed = { lastRaw: '100', lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
   assert.deepEqual(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 30100 }, counter, reprimed, now), { outcome: 'OK', value: 100, raw: '30100' });
 });
 
+test('Counter32: previous = 3e9 then a drop is a reset on a 10 Mbit/s port (Guita: 4.3 M/s and 5.98 M/s were reported as OK)', () => {
+  const previous = { lastRaw: '3000000000', lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
+  // 3e9 is below 2^32 − 412.5 MB, so neither drop can be a wrap.
+  assert.deepEqual(readingFromVarbind(c32(100), octets, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '100' });
+  assert.deepEqual(readingFromVarbind(c32(500_000_000), octets, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '500000000' });
+  // The same reads on the built-in sw.if.in_errors are resets whatever the speed.
+  assert.deepEqual(readingFromVarbind(c32(100), inErrors, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '100' });
+  assert.deepEqual(readingFromVarbind(c32(500_000_000), inErrors, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '500000000' });
+  // A new value above maxDelta is a reset even when the previous one was near 2^32.
+  const high = { ...previous, lastRaw: String(2 ** 32 - 1000) };
+  assert.equal(readingFromVarbind(c32(500_000_000), octets, high, now).outcome, 'COUNTER_RESET');
+});
+
+test('Counter32: maxDelta comes from the interface speed, else 1.25e8 B/s, for octet counters only', () => {
+  assert.equal(isOctetCounter({ oid: '1.3.6.1.2.1.31.1.1.1.6', unit: 'B/s' }), true);
+  assert.equal(isOctetCounter({ oid: '1.3.6.1.2.1.2.2.1.16.3', unit: '' }), true, 'scalar ifOutOctets instance');
+  assert.equal(isOctetCounter({ oid: '1.3.6.1.4.1.9.9.1', unit: 'B/s' }), true, 'vendor byte counter by unit');
+  assert.equal(isOctetCounter({ oid: '1.3.6.1.2.1.2.2.1.14', unit: 'errors/s' }), false);
+  assert.equal(counter32MaxDelta(octets, 300), 1_250_000 * 300 * 1.1);
+  assert.equal(counter32MaxDelta({ ...octets, speedMbps: null }, 300), 1.25e8 * 300);
+  assert.equal(counter32MaxDelta(octets, 60), 1_250_000 * 300 * 1.1, 'never less than the item interval');
+  assert.equal(counter32MaxDelta(octets, 600), 1_250_000 * 600 * 1.1, 'grows with the real gap after a timeout');
+  assert.equal(counter32MaxDelta(inErrors, 300), null);
+});
+
 test('Counter32: a real wrap near 2^32 is corrected by 2^32', () => {
   const previous = { lastRaw: String(2 ** 32 - 10_000), lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
-  assert.deepEqual(readingFromVarbind({ type: snmp.ObjectType.Counter32, value: 20_000 }, counter, previous, now), { outcome: 'OK', value: 100, raw: '20000' });
+  assert.deepEqual(readingFromVarbind(c32(20_000), octets, previous, now), { outcome: 'OK', value: 100, raw: '20000' });
+  // Largest plausible wrap on 10 Mbit/s: previous 2^32 − 200 MB, new 200 MB → 400 MB in 300 s.
+  const far = { ...previous, lastRaw: String(2 ** 32 - 200_000_000) };
+  assert.deepEqual(readingFromVarbind(c32(200_000_000), octets, far, now), { outcome: 'OK', value: 400_000_000 / 300, raw: '200000000' });
   // A Counter64 (or untyped) decrease is never a wrap.
-  assert.equal(readingFromVarbind({ type: snmp.ObjectType.Counter64, value: Buffer.from('4e20', 'hex') }, counter, previous, now).outcome, 'COUNTER_RESET');
+  assert.equal(readingFromVarbind({ type: snmp.ObjectType.Counter64, value: Buffer.from('4e20', 'hex') }, octets, previous, now).outcome, 'COUNTER_RESET');
+});
+
+test('Counter32: an error counter that wraps near 2^32 is a reset (non-octet counters never wrap)', () => {
+  const previous = { lastRaw: String(2 ** 32 - 10), lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
+  assert.deepEqual(readingFromVarbind(c32(5), inErrors, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '5' });
+  // The next read is a normal rate from the re-primed raw.
+  const reprimed = { lastRaw: '5', lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
+  assert.deepEqual(readingFromVarbind(c32(305), inErrors, reprimed, now), { outcome: 'OK', value: 1, raw: '305' });
 });
 
 test('counter rate divides by the time of the last good read, not the last (failed) attempt', () => {

@@ -148,11 +148,19 @@ describe('template metric collection against a controlled agent', { skip }, () =
     const after = await prisma.metricItem.findUniqueOrThrow({ where: { id: item.id } });
     assert.equal(after.rolledUpUntil!.toISOString(), '2026-12-12T12:00:00.000Z');
 
-    // An item that was never rolled up keeps its raw rows until a rollup covered them.
-    const fresh = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'sys.uptime2', name: 'Uptime 2', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 1 } });
-    await prisma.metricSample.create({ data: { itemId: fresh.id, instance: '', observedAt: hoursAgo(200), value: 9, outcome: 'OK' } });
-    await pruneMetricHistory(prisma, now);
-    assert.equal(await prisma.metricTrend.count({ where: { itemId: fresh.id, period: 'HOUR' } }), 1, 'its first rollup starts at its oldest sample');
-    assert.equal(await prisma.metricSample.count({ where: { itemId: fresh.id } }), 0);
+    // An item never rolled up starts at max(oldest raw sample, now − retention), in chunks of at most 24 h.
+    const fresh = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'sys.uptime2', name: 'Uptime 2', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 7 } });
+    await prisma.metricSample.createMany({ data: [
+      { itemId: fresh.id, instance: '', observedAt: hoursAgo(200), value: 9, outcome: 'OK' },
+      { itemId: fresh.id, instance: '', observedAt: hoursAgo(150), value: 11, outcome: 'OK' },
+    ] });
+    const first = await pruneMetricHistory(prisma, now);
+    const freshHours = await prisma.metricTrend.findMany({ where: { itemId: fresh.id, period: 'HOUR' } });
+    assert.deepEqual(freshHours.map((trend) => trend.avg), [11], 'the 150-hour-old hour (inside 7 d, beyond the 72 h lookback) is rolled up; the 200-hour-old one is past retention');
+    assert.equal(await prisma.metricTrend.count({ where: { itemId: fresh.id, period: 'DAY' } }), 1);
+    assert.ok(first.trends.chunks >= 7 && first.trends.chunks <= 8, `~168 h in chunks of 24 h, got ${first.trends.chunks}`);
+    assert.deepEqual((await prisma.metricSample.findMany({ where: { itemId: fresh.id } })).map((sample) => sample.value), [11], 'only raw past the 7-day retention went');
+    // A steady-state pass only re-aggregates the 72 h lookback: 3 chunks.
+    assert.equal((await rollupMetricTrends(prisma, now)).chunks, 3);
   });
 });

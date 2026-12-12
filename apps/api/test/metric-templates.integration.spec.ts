@@ -236,3 +236,51 @@ test('link-time dedupe: a shared source is handed back when its owner is unlinke
   const view = await service.device(admin, deviceA);
   assert.equal(view.items.filter((item) => item.oid === IN_OCTETS).length, 1, 'the Metrics tab lists the source once');
 });
+
+test('a sharing link keeps the owner\'s interval and retention, and the device view says who shares the item (sharedFrom)', async () => {
+  const PKTS = '1.3.6.1.2.1.31.1.1.1.11';
+  const owner = await service.create(admin, { name: 'IT metrics pkts owner', definition: { items: [{ key: 'own.pkts', name: 'Packets in', oid: PKTS, perInterface: true, valueType: 'COUNTER', unit: 'pps', intervalMinutes: 5, retentionDays: 7 }], rules: [] } });
+  const sharer = await service.create(admin, { name: 'IT metrics pkts sharer', definition: {
+    items: [{ key: 'share.pkts', name: 'Packets in (sharer)', oid: PKTS, perInterface: true, valueType: 'COUNTER', unit: 'pps', intervalMinutes: 15, retentionDays: 30 }],
+    rules: [{ key: 'share.pkts_high', name: 'Packets above 1000/s', itemKey: 'share.pkts', function: 'AVG', windowMinutes: 15, operator: 'GT', threshold: 1000, severity: 'WARNING' }],
+  } });
+  assert.equal((await service.link(admin, owner.id, [deviceB])).results[0].status, 'LINKED');
+  assert.equal((await service.link(admin, sharer.id, [deviceB])).results[0].status, 'LINKED');
+  const view = await service.device(admin, deviceB);
+  const shared = view.items.filter((item) => item.oid === PKTS);
+  assert.equal(shared.length, 1, 'one poller for the source');
+  assert.equal(shared[0].key, 'own.pkts');
+  assert.deepEqual([shared[0].intervalMinutes, shared[0].retentionDays], [5, 7], 'the owner\'s interval and retention, not the sharer\'s 15 min / 30 d');
+  assert.deepEqual(shared[0].sharedFrom, { templateId: sharer.id, templateName: 'IT metrics pkts sharer', key: 'share.pkts' });
+  assert.deepEqual(shared[0].sharedWith, [shared[0].sharedFrom]);
+  assert.ok(view.items.filter((item) => item.oid !== PKTS).every((item) => item.sharedFrom === null || item.sharedFrom.templateId !== sharer.id));
+  assert.equal(view.rules.find((rule) => rule.key === 'share.pkts_high')!.itemKey, 'own.pkts');
+});
+
+test('when the owner goes and the sharer cannot take the key over, its rules are disabled (not left on the archived item) and the link is FAILED', async () => {
+  const owner = (await prisma.metricTemplate.findFirst({ where: { name: 'IT metrics pkts owner' } }))!;
+  const sharer = (await prisma.metricTemplate.findFirst({ where: { name: 'IT metrics pkts sharer' } }))!;
+  // A third template takes the sharer's key for another source (allowed: the sharer has no row for that key).
+  const squatter = await service.create(admin, { name: 'IT metrics pkts squatter', definition: { items: [{ key: 'share.pkts', name: 'Unicast packets out', oid: '1.3.6.1.2.1.31.1.1.1.11.999', perInterface: false, valueType: 'COUNTER', unit: 'pps', intervalMinutes: 5 }], rules: [] } });
+  assert.equal((await service.link(admin, squatter.id, [deviceB])).results[0].status, 'LINKED');
+  const rule = (await prisma.metricAlertRule.findUnique({ where: { deviceId_key: { deviceId: deviceB, key: 'share.pkts_high' } } }))!;
+  await prisma.metricRuleState.create({ data: { ruleId: rule.id, instance: '1', state: 'OK', since: new Date(), lastEvaluatedAt: new Date() } });
+
+  await service.unlink(admin, owner.id, deviceB);
+  const stranded = (await prisma.metricAlertRule.findUnique({ where: { id: rule.id }, include: { item: true } }))!;
+  assert.ok(stranded.item.archivedAt, 'still references the former owner\'s archived item');
+  assert.equal(stranded.enabled, false, 'but is disabled, so it never evaluates an item nobody polls');
+  assert.equal(await prisma.metricRuleState.count({ where: { ruleId: rule.id } }), 0);
+  const failed = (await service.device(admin, deviceB)).links.find((link) => link.templateId === sharer.id)!;
+  assert.deepEqual([failed.status, failed.lastErrorCode], ['FAILED', 'METRIC_KEY_CONFLICT']);
+  const templateView = (await service.get(admin, sharer.id)).links.find((link) => link.deviceId === deviceB)!;
+  assert.deepEqual([templateView.status, templateView.lastErrorCode], ['FAILED', 'METRIC_KEY_CONFLICT']);
+
+  // The conflict goes: the sharer polls the source itself and its rule is enabled again, on its own item.
+  await service.unlink(admin, squatter.id, deviceB);
+  const healed = (await prisma.metricAlertRule.findUnique({ where: { id: rule.id }, include: { item: true } }))!;
+  assert.equal(healed.enabled, true);
+  assert.deepEqual([healed.item.key, healed.item.archivedAt, healed.item.intervalMinutes, healed.item.retentionDays], ['share.pkts', null, 15, 30]);
+  const ok = (await service.device(admin, deviceB)).links.find((link) => link.templateId === sharer.id)!;
+  assert.deepEqual([ok.status, ok.lastErrorCode], ['OK', null]);
+});

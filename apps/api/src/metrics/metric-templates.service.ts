@@ -40,8 +40,9 @@ function invalid(fields: FieldError[], code = 'METRIC_TEMPLATE_INVALID', message
  *
  * Link-time dedupe: an item whose data source (OID, per-interface, value type, scale) is already polled by an enabled,
  * active item of an older link on the same device is not created again; this link's rules use that item instead. The
- * oldest link polling a source owns it (its key, interval, retention and overrides apply). When the owner stops polling it
- * (unlink, propagation, override), reapplySiblings hands the source back to the remaining links.
+ * oldest link polling a source owns it (its key, interval, retention and overrides apply; the sharing link's own interval
+ * and retention for that key are not used). The device view lists who shares an item (sharedFrom / sharedWith). When the
+ * owner stops polling it (unlink, propagation, override), reapplySiblings hands the source back to the remaining links.
  */
 export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefinition, version: number, now = new Date()): Promise<ApplyResult> {
   const { kept, dropped } = pruneOverrides(asOverrides(link.overrides), definition);
@@ -96,10 +97,15 @@ export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefin
 const sameSource = (row: { oid: string; perInterface: boolean; valueType: string; scale: number }, item: { oid: string; perInterface: boolean; valueType: string; scale: number }) =>
   row.oid === item.oid && row.perInterface === item.perInterface && row.valueType === item.valueType && row.scale === item.scale;
 
+/** A link whose last apply failed (lastErrorCode set) is shown as FAILED. */
+export const linkStatus = (link: { lastErrorCode: string | null }) => (link.lastErrorCode ? 'FAILED' : 'OK') as 'FAILED' | 'OK';
+
 /**
  * Re-applies every other link on the device at its applied version, so links that shared an item of a template that
  * no longer polls that source (unlinked, changed or disabled) poll it themselves again. A sibling that can no longer
- * be applied keeps its state and records the error code on its link.
+ * be applied (key conflict) is marked FAILED (lastErrorCode METRIC_KEY_CONFLICT), and its rules that point at an
+ * archived item (the former owner's) are disabled and their states cleared, so no rule silently evaluates an item
+ * nobody polls. The next successful apply of that link re-enables them from its definition.
  */
 export async function reapplySiblings(tx: Tx, deviceId: string, exceptLinkId: string | null) {
   const siblings = await tx.metricTemplateLink.findMany({ where: { deviceId, ...(exceptLinkId ? { id: { not: exceptLinkId } } : {}) }, orderBy: { createdAt: 'asc' } });
@@ -111,6 +117,11 @@ export async function reapplySiblings(tx: Tx, deviceId: string, exceptLinkId: st
     } catch (error) {
       // applyLink only throws before writing (key conflicts), so the transaction is still usable.
       if (!(error instanceof ConflictException)) throw error;
+      const stranded = (await tx.metricAlertRule.findMany({ where: { linkId: sibling.id, archivedAt: null, item: { archivedAt: { not: null } } }, select: { id: true } })).map((rule) => rule.id);
+      if (stranded.length) {
+        await tx.metricRuleState.deleteMany({ where: { ruleId: { in: stranded } } });
+        await tx.metricAlertRule.updateMany({ where: { id: { in: stranded } }, data: { enabled: false } });
+      }
       await tx.metricTemplateLink.update({ where: { id: sibling.id }, data: { lastErrorCode: 'METRIC_KEY_CONFLICT' } });
     }
   }
@@ -224,7 +235,7 @@ export class MetricTemplatesService implements OnModuleInit {
       links: links.filter((link) => readable.has(link.deviceId)).map((link) => ({
         deviceId: link.deviceId, device: link.device, appliedVersion: link.appliedVersion, outdated: link.appliedVersion !== template.currentVersion,
         overrides: asOverrides(link.overrides), overrideCount: overriddenPaths(asOverrides(link.overrides)).length,
-        lastPropagatedAt: link.lastPropagatedAt, lastErrorCode: link.lastErrorCode, linkedAt: link.createdAt,
+        lastPropagatedAt: link.lastPropagatedAt, lastErrorCode: link.lastErrorCode, status: linkStatus(link), linkedAt: link.createdAt,
       })),
     };
   }
@@ -410,13 +421,14 @@ export class MetricTemplatesService implements OnModuleInit {
     ]);
     const overridesByLink = new Map(links.map((link) => [link.id, asOverrides(link.overrides)]));
     const templateByLink = new Map(links.map((link) => [link.id, link.template]));
+    const sharedWith = await this.sharedWith(links, items);
     const alertByKey = new Map(alerts.map((alert) => [alert.dedupKey, alert]));
     return {
       deviceId, deviceName: device.name, snmpConfigured: Boolean(device.snmpConfig), eligible: METRIC_DEVICE_TYPES.includes(device.type) && Boolean(device.snmpConfig),
       links: links.map((link) => ({
         templateId: link.templateId, templateName: link.template.name, builtIn: link.template.builtInKey !== null, appliedVersion: link.appliedVersion,
         currentVersion: link.template.currentVersion, outdated: link.appliedVersion !== link.template.currentVersion,
-        overrides: asOverrides(link.overrides), lastPropagatedAt: link.lastPropagatedAt, lastErrorCode: link.lastErrorCode,
+        overrides: asOverrides(link.overrides), lastPropagatedAt: link.lastPropagatedAt, lastErrorCode: link.lastErrorCode, status: linkStatus(link),
       })),
       items: items.map((item) => {
         const fresh = (instance: { lastOkAt: Date | null }) => lastValueFresh(instance.lastOkAt, item.intervalMinutes, now);
@@ -425,6 +437,9 @@ export class MetricTemplatesService implements OnModuleInit {
           intervalMinutes: item.intervalMinutes, retentionDays: item.retentionDays, enabled: item.enabled, lastPolledAt: item.lastPolledAt,
           templateId: item.linkId ? templateByLink.get(item.linkId)?.id ?? null : null, templateName: item.linkId ? templateByLink.get(item.linkId)?.name ?? null : null,
           overriddenFields: Object.keys((item.linkId ? overridesByLink.get(item.linkId)?.items?.[item.key] : undefined) ?? {}),
+          // Other linked templates whose key reads this item's source: they use this item (and its interval and
+          // retention) instead of polling it again. sharedFrom is the first (oldest link); sharedWith lists them all.
+          sharedFrom: sharedWith.get(item.id)?.[0] ?? null, sharedWith: sharedWith.get(item.id) ?? [],
           instances: item.instances.map((instance) => ({
             instance: instance.instance, label: instance.label, adminUp: instance.adminUp, value: fresh(instance) ? instance.lastValue : null,
             lastOutcome: instance.lastOutcome, lastObservedAt: instance.lastObservedAt, lastOkAt: instance.lastOkAt,
@@ -442,6 +457,24 @@ export class MetricTemplatesService implements OnModuleInit {
         states: rule.states.map((state) => ({ instance: state.instance, state: state.state, since: state.since, lastValue: state.lastValue, lastEvaluatedAt: state.lastEvaluatedAt, alert: alertByKey.get(metricAlertKey(rule.id, state.instance)) ?? null })),
       })),
     };
+  }
+
+  /** Per item id, the templates (other than its owner) whose enabled key is served by that item through dedupe. */
+  private async sharedWith(links: Array<{ id: string; templateId: string; appliedVersion: number; overrides: Prisma.JsonValue; template: { name: string } }>, items: Array<{ id: string; key: string; linkId: string | null; enabled: boolean; oid: string; perInterface: boolean; valueType: string; scale: number }>) {
+    const result = new Map<string, Array<{ templateId: string; templateName: string; key: string }>>();
+    if (links.length < 2) return result;
+    const versions = await this.prisma.metricTemplateVersion.findMany({ where: { OR: links.map((link) => ({ templateId: link.templateId, version: link.appliedVersion })) }, select: { templateId: true, version: true, definition: true } });
+    for (const link of links) {
+      const version = versions.find((row) => row.templateId === link.templateId && row.version === link.appliedVersion);
+      if (!version) continue;
+      const target = materialize(asDefinition(version.definition), pruneOverrides(asOverrides(link.overrides), asDefinition(version.definition)).kept);
+      for (const entry of target.items) {
+        if (!entry.enabled || items.some((row) => row.linkId === link.id && row.key === entry.key)) continue;
+        const owner = items.find((row) => row.linkId && row.linkId !== link.id && row.enabled && sameSource(row, entry));
+        if (owner) result.set(owner.id, [...(result.get(owner.id) ?? []), { templateId: link.templateId, templateName: link.template.name, key: entry.key }]);
+      }
+    }
+    return result;
   }
 
   async history(user: AuthenticatedUser, deviceId: string, itemId: string, query: MetricHistoryQueryDto) {
