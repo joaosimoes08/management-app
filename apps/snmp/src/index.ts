@@ -11,6 +11,7 @@ import { startHealthServer, SnmpMetrics } from './health';
 import { metricsRetentionDays } from './metrics-retention';
 import { HEALTH_HISTORY_RETENTION_DAYS, healthHistoryCutoff } from './device-health';
 import { ENDPOINT_RETENTION_DAYS } from './endpoints';
+import { pruneMetricHistory, rollupMetricTrends } from './metric-items';
 import type { Server } from 'node:http';
 
 if (process.env.SNMP_DATABASE_URL) process.env.DATABASE_URL = process.env.SNMP_DATABASE_URL;
@@ -79,6 +80,10 @@ async function start() {
         prisma.snmpMacEntry.deleteMany({ where: { lastSeenAt: { lt: endpointCutoff } } }),
       ]);
       if (arp.count || mac.count) log('info', 'expired SNMP endpoint sightings removed', { arp: arp.count, mac: mac.count, retentionDays: ENDPOINT_RETENTION_DAYS });
+      // Metrics templates: hourly/daily trends first, then raw history past each item's retention and old trends.
+      const trends = await rollupMetricTrends(prisma);
+      const history = await pruneMetricHistory(prisma);
+      if (history.raw || history.hourly || history.daily) log('info', 'expired template metric history removed', { ...history, trends });
     };
     await pruneMetrics();
     const metricsRetentionTimer = setInterval(() => void pruneMetrics().catch((error) => log('error', 'SNMP metric retention failed', { errorCode: publicErrorCode(error) })), 60 * 60 * 1000);
