@@ -60,10 +60,10 @@ export function MetricTemplatesView({ canWrite, canOperate, devices, openDevice 
   const totalOutdated = (templates ?? []).reduce((sum, template) => sum + template.outdatedDevices, 0);
 
   return <>
-    <PageToolbarPortal>
+    <PageToolbarPortal><div className="metrics-toolbar">
       <button type="button" className="topbar-action secondary-button snmp-action-button" onClick={() => void refetch()}><RefreshCw size={14} className={isFetching ? 'spin' : ''} /> {t('metrics.action.refresh')}</button>
       {canWrite && <button type="button" className="topbar-action primary-button snmp-action-button metrics-primary" onClick={() => setEditing({ id: null })}><Plus size={14} /> {t('metrics.templates.new')}</button>}
-    </PageToolbarPortal>
+    </div></PageToolbarPortal>
     <section className="metrics-panel" aria-labelledby="metric-templates-heading">
       <div className="panel-heading"><div><h2 id="metric-templates-heading">{t('metrics.templates.title')}</h2><p className="panel-description">{t('metrics.templates.description')}</p></div></div>
       {!canWrite && <p className="ipam-scope-note" role="note">{canOperate ? t('metrics.templates.operatorNote') : t('metrics.templates.readOnlyNote')}</p>}

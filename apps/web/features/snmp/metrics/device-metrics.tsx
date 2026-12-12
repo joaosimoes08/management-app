@@ -149,10 +149,10 @@ export function DeviceMetricsPanel({ deviceId, deviceName, canOperate }: { devic
   const errored = instances.filter(({ entry }) => entry.status === 'ERROR' || entry.status === 'UNSUPPORTED');
   const fieldErrors = metricFieldErrors(actionError);
 
-  return <><PageToolbarPortal>
+  return <><PageToolbarPortal><div className="metrics-toolbar">
     <button type="button" className="topbar-action secondary-button snmp-action-button" disabled={metricsFetching} aria-describedby={metricsFetching ? 'metrics-refresh-reason' : undefined} onClick={() => { void refetchMetrics(); if (canOperate) void refetchTemplates(); }}><RefreshCw size={14} aria-hidden="true" className={metricsFetching ? 'spin' : ''} /> {t('metrics.action.refresh')}</button>
     {metricsFetching && <span id="metrics-refresh-reason" className="metrics-sr-only" role="status">{t('metrics.device.refreshing')}</span>}
-  </PageToolbarPortal>
+  </div></PageToolbarPortal>
   <section className="metrics-panel metrics-device" aria-label={t('metrics.device.title')}>
     {!metrics.snmpConfigured && <p className="ipam-scope-note" role="note">{t('metrics.device.snmpNotConfiguredNote')}</p>}
     {!canOperate && <p className="ipam-scope-note" role="note">{t('metrics.device.readOnlyNote')}</p>}

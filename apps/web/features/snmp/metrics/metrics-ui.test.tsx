@@ -187,6 +187,27 @@ describe('Template editor', () => {
     expect(screen.getByRole('button', { name: /Guardar v4/ })).toBeDisabled();
   });
 
+  it('sends the version the draft was loaded from as expectedVersion, even after the template is refetched mid-edit', async () => {
+    let current = template();
+    const puts: RequestInit[] = [];
+    mockedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/metrics/templates/tpl-1' && init?.method === 'PUT') { puts.push(init); throw new ApiRequestError('conflict', 409, { code: 'METRIC_TEMPLATE_VERSION_CONFLICT', details: { currentVersion: 4 } }); }
+      if (url === '/api/v1/metrics/templates/tpl-1') return current;
+      return {};
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><TemplateEditor {...editorProps} canWrite canOperate /></QueryClientProvider>);
+    fireEvent.change(await screen.findByDisplayValue('Switch base'), { target: { value: 'Switch base B' } });
+    // Someone else saves v4; a background refetch brings it in while this draft is open.
+    current = template({ currentVersion: 4, description: 'Saved in tab A' });
+    await client.refetchQueries();
+    await waitFor(() => expect(mockedFetch.mock.calls.filter(([url]) => url === '/api/v1/metrics/templates/tpl-1').length).toBeGreaterThan(1));
+    expect(screen.getByDisplayValue('Switch base B')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Guardar v/ }));
+    await screen.findByRole('alert');
+    expect(JSON.parse(String(puts[0]?.body))).toMatchObject({ expectedVersion: 3, name: 'Switch base B' });
+  });
+
   it('shows the not-found error when the template no longer exists', async () => {
     mockedFetch.mockRejectedValue(new ApiRequestError('gone', 404, { code: 'METRIC_TEMPLATE_NOT_FOUND' }));
     wrap(<TemplateEditor {...editorProps} canWrite canOperate />);

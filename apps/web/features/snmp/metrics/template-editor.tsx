@@ -60,7 +60,9 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const dirty = draft !== null && !sameJson(draft, base);
   const isNew = !templateId;
   const readOnly = !canWrite || Boolean(template?.builtIn);
-  const update = (patch: Partial<Draft>) => setDraft({ ...current, ...patch });
+  /** The version the draft was started from: saves send this as expectedVersion even if the template is refetched mid-edit. */
+  const [draftVersion, setDraftVersion] = useState<number | null>(null);
+  const update = (patch: Partial<Draft>) => { if (draft === null) setDraftVersion(template?.currentVersion ?? null); setDraft({ ...current, ...patch }); };
   const updateDefinition = (patch: Partial<TemplateDefinition>) => update({ definition: { ...current.definition, ...patch } });
   const fieldErrors = useMemo(() => metricFieldErrors(saveError), [saveError]);
   const errorsFor = (list: 'items' | 'rules', index: number) => fieldErrors.filter((error) => { const at = parsePath(error.path); return at.list === list && at.index === index; });
@@ -71,7 +73,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
     mutationFn: async () => {
       const body = { name: current.name.trim(), description: current.description.trim() || undefined, changeNote: changeNote.trim() || undefined };
       if (isNew) return createMetricTemplate({ ...body, definition: current.definition });
-      return updateMetricTemplate(template!.id, { expectedVersion: template!.currentVersion, ...body, definition: sameJson(current.definition, base.definition) ? undefined : current.definition });
+      return updateMetricTemplate(template!.id, { expectedVersion: draftVersion ?? template!.currentVersion, ...body, definition: sameJson(current.definition, base.definition) ? undefined : current.definition });
     },
     onSuccess: (saved) => {
       setSaveError(null);
@@ -79,7 +81,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
       if (isNew) { onOpen(saved.id); return; }
       const newVersion = saved.currentVersion > (template?.currentVersion ?? 0);
       queryClient.setQueryData(metricsKeys.template(saved.id), saved);
-      setDraft(null); setChangeNote(''); setEditItem(null); setEditRule(null);
+      setDraft(null); setDraftVersion(null); setChangeNote(''); setEditItem(null); setEditRule(null);
       setNotice(newVersion ? t('metrics.editor.savedVersion', undefined, { version: saved.currentVersion }) : t('metrics.editor.saved'));
       if (newVersion && canWrite && saved.links.some((link) => link.appliedVersion < saved.currentVersion)) setPropagating(saved.currentVersion);
     },
@@ -93,7 +95,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
 
   const discard = async () => {
     if (!dirty) return;
-    if (await confirm({ title: t('metrics.editor.discardTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.discard'), destructive: true })) { setDraft(null); setSaveError(null); setEditItem(null); setEditRule(null); }
+    if (await confirm({ title: t('metrics.editor.discardTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.discard'), destructive: true })) { setDraft(null); setDraftVersion(null); setSaveError(null); setEditItem(null); setEditRule(null); }
   };
   const back = async () => {
     if (dirty && !(await confirm({ title: t('metrics.editor.leaveTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.leave'), destructive: true }))) return;
@@ -103,7 +105,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const keepEditing = () => setSaveError(null);
   const loadLatest = async () => {
     if (dirty && !(await confirm({ title: t('metrics.editor.conflict.loadTitle'), message: t('metrics.editor.conflict.loadMessage'), confirmLabel: t('metrics.editor.conflict.loadLatest'), destructive: true }))) return;
-    setSaveError(null); setDraft(null); setEditItem(null); setEditRule(null); await refetch(); setNotice(t('metrics.editor.reloaded'));
+    setSaveError(null); setDraft(null); setDraftVersion(null); setEditItem(null); setEditRule(null); await refetch(); setNotice(t('metrics.editor.reloaded'));
   };
   const askUnlink = async (deviceId: string, name: string) => {
     if (await confirm({ title: t('metrics.unlink.title'), message: t('metrics.unlink.message', undefined, { template: current.name, device: name }), confirmLabel: t('metrics.unlink.confirm'), destructive: true })) unlink.mutate(deviceId);
@@ -123,7 +125,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   };
 
   if (!isNew && isLoading) return <div className="empty-context" role="status"><strong>{t('metrics.editor.loading')}</strong></div>;
-  if (!isNew && (isError || !template)) return <><PageToolbarPortal><button type="button" className="topbar-action secondary-button snmp-action-button" onClick={onBack}><ArrowLeft size={14} /> {t('metrics.editor.allTemplates')}</button></PageToolbarPortal><div className="ipam-alert error" role="alert"><X size={15} />{metricErrorMessage(t, loadError)}</div></>;
+  if (!isNew && (isError || !template)) return <><PageToolbarPortal><div className="metrics-toolbar"><button type="button" className="topbar-action secondary-button snmp-action-button" onClick={onBack}><ArrowLeft size={14} /> {t('metrics.editor.allTemplates')}</button></div></PageToolbarPortal><div className="ipam-alert error" role="alert"><X size={15} />{metricErrorMessage(t, loadError)}</div></>;
 
   const nextVersion = isNew ? 1 : template!.currentVersion + (sameJson(current.definition, base.definition) ? 0 : 1);
   const canSave = !readOnly && (isNew ? Boolean(current.name.trim()) : dirty) && !save.isPending;
@@ -134,13 +136,13 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const tabs: Array<[Tab, number | null, number]> = [['items', current.definition.items.length, listErrors('items').length], ['rules', current.definition.rules.length, listErrors('rules').length], ...(isNew ? [] : [['links', template!.links.length, 0], ['versions', template!.versions.length, 0]] as Array<[Tab, number, number]>)];
 
   return <>
-    <PageToolbarPortal>
+    <PageToolbarPortal><div className="metrics-toolbar">
       <button type="button" className="topbar-action secondary-button snmp-action-button" onClick={() => void back()}><ArrowLeft size={14} /> {t('metrics.editor.allTemplates')}</button>
       {!readOnly && <button type="button" className="topbar-action secondary-button snmp-action-button" disabled={!dirty} aria-describedby={!dirty ? 'metrics-discard-reason' : undefined} onClick={() => void discard()}><RotateCcw size={14} /> {t('metrics.editor.discard')}</button>}
       {!readOnly && <button type="button" className="topbar-action primary-button snmp-action-button metrics-primary" disabled={!canSave} aria-describedby={saveReason ? 'metrics-save-reason' : undefined} onClick={() => save.mutate()}><Save size={14} /> {isNew ? t('metrics.editor.create') : t('metrics.editor.saveVersion', undefined, { version: nextVersion })}</button>}
       {!isNew && canOperate && <button type="button" className="topbar-action secondary-button snmp-action-button" onClick={() => setLinking(true)}><Link2 size={14} aria-hidden="true" /> {t('metrics.editor.linkDevices')}</button>}
       {readOnly && canWrite && template?.builtIn && <button type="button" className="topbar-action primary-button snmp-action-button metrics-primary" onClick={() => setCloning(true)}><Copy size={14} /> {t('metrics.action.clone')}</button>}
-    </PageToolbarPortal>
+    </div></PageToolbarPortal>
     {saveReason && <span id="metrics-save-reason" className="metrics-sr-only">{saveReason}</span>}
     {!readOnly && !dirty && <span id="metrics-discard-reason" className="metrics-sr-only">{t('metrics.editor.noChanges')}</span>}
     <section className="metrics-panel metrics-editor" aria-labelledby="metric-template-editor-heading">

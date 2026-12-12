@@ -4131,3 +4131,7 @@ small.alert-next-step::before { content:'→ '; }
 .metrics-link-state.is-error { color:var(--t-red-text,#a14c41); }
 .metrics-link-state .secondary-button { min-height:26px; padding:2px 9px; font-size:11px; }
 .metrics-linked-badge { display:inline-flex; margin-left:6px; vertical-align:middle; }
+.metrics-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; min-width:0; max-width:100%; }
+@media (max-width:600px) { .metrics-toolbar { justify-content:stretch; } .metrics-toolbar > .snmp-action-button { flex:1 1 auto; justify-content:center; } }
+.metrics-change-list li > span { margin-left:6px; }
+.metrics-change-list li small { display:block; margin-top:1px; overflow-wrap:anywhere; }
