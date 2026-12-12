@@ -18,8 +18,8 @@ export const HOURLY_HISTORY_MAX_DAYS = 30;
 export const HISTORY_MAX_POINTS = 10_000;
 
 type Tx = Prisma.TransactionClient;
-type LinkRow = { id: string; templateId: string; deviceId: string; appliedVersion: number; overrides: Prisma.JsonValue };
-export type ApplyResult = { status: 'APPLIED' | 'UNCHANGED'; added: number; updated: number; archived: number; droppedOverrides: string[] };
+type LinkRow = { id: string; templateId: string; deviceId: string; appliedVersion: number; overrides: Prisma.JsonValue; createdAt?: Date };
+export type ApplyResult = { status: 'APPLIED' | 'UNCHANGED'; added: number; updated: number; archived: number; shared: number; droppedOverrides: string[] };
 
 const err = (code: string, message: string, details?: unknown) => ({ code, message, ...(details === undefined ? {} : { details }) });
 const notFound = () => new NotFoundException(err('METRIC_TEMPLATE_NOT_FOUND', 'Template de métricas não encontrado.'));
@@ -37,6 +37,11 @@ function invalid(fields: FieldError[], code = 'METRIC_TEMPLATE_INVALID', message
  * Applies one template version + the link's overrides to its device: upserts the device's items and rules by stable key,
  * archives the ones the version no longer has (history is kept), and refuses keys owned by another linked template.
  * Overrides for removed keys are dropped. Exported for the integration tests.
+ *
+ * Link-time dedupe: an item whose data source (OID, per-interface, value type, scale) is already polled by an enabled,
+ * active item of an older link on the same device is not created again; this link's rules use that item instead. The
+ * oldest link polling a source owns it (its key, interval, retention and overrides apply). When the owner stops polling it
+ * (unlink, propagation, override), reapplySiblings hands the source back to the remaining links.
  */
 export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefinition, version: number, now = new Date()): Promise<ApplyResult> {
   const { kept, dropped } = pruneOverrides(asOverrides(link.overrides), definition);
@@ -50,10 +55,17 @@ export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefin
     ...target.rules.filter((rule) => rules.some((row) => row.key === rule.key && row.linkId !== link.id && !row.archivedAt)).map((rule) => `rules.${rule.key}`),
   ];
   if (conflicts.length) throw new ConflictException(err('METRIC_KEY_CONFLICT', 'Outro template ligado a este equipamento já usa estas chaves.', { keys: conflicts }));
-  let added = 0; let updated = 0; let archived = 0;
+  let added = 0; let updated = 0; let archived = 0; let shared = 0;
   const itemIds = new Map<string, string>();
+  const owned = new Set<string>();
+  // Links linked before this one: the oldest link polling a source owns it.
+  const older = new Set((await tx.metricTemplateLink.findMany({ where: { deviceId: link.deviceId, id: { not: link.id } }, select: { id: true, createdAt: true } }))
+    .filter((row) => !link.createdAt || row.createdAt < link.createdAt).map((row) => row.id));
   for (const item of target.items) {
     const row = items.find((candidate) => candidate.key === item.key);
+    const owner = item.enabled ? items.find((candidate) => candidate.linkId && older.has(candidate.linkId) && !candidate.archivedAt && candidate.enabled && sameSource(candidate, item)) : undefined;
+    if (owner) { itemIds.set(item.key, owner.id); shared += 1; continue; }
+    owned.add(item.key);
     const data = { ...item, linkId: link.id, archivedAt: null };
     if (!row) { const created = await tx.metricItem.create({ data: { ...data, deviceId: link.deviceId } }); itemIds.set(item.key, created.id); added += 1; continue; }
     itemIds.set(item.key, row.id);
@@ -63,7 +75,7 @@ export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefin
     await tx.metricItem.update({ where: { id: row.id }, data });
     if (row.archivedAt) added += 1; else updated += 1;
   }
-  for (const row of items) if (row.linkId === link.id && !row.archivedAt && !itemIds.has(row.key)) { await tx.metricItem.update({ where: { id: row.id }, data: { archivedAt: now, enabled: false } }); archived += 1; }
+  for (const row of items) if (row.linkId === link.id && !row.archivedAt && !owned.has(row.key)) { await tx.metricItem.update({ where: { id: row.id }, data: { archivedAt: now, enabled: false } }); archived += 1; }
   const ruleKeys = new Set<string>();
   for (const rule of target.rules) {
     ruleKeys.add(rule.key);
@@ -78,7 +90,30 @@ export async function applyLink(tx: Tx, link: LinkRow, definition: TemplateDefin
   }
   for (const row of rules) if (row.linkId === link.id && !row.archivedAt && !ruleKeys.has(row.key)) { await tx.metricAlertRule.update({ where: { id: row.id }, data: { archivedAt: now, enabled: false } }); await tx.metricRuleState.deleteMany({ where: { ruleId: row.id } }); archived += 1; }
   await tx.metricTemplateLink.update({ where: { id: link.id }, data: { appliedVersion: version, overrides: json(kept), lastPropagatedAt: now, lastErrorCode: null } });
-  return { status: added || updated || archived ? 'APPLIED' : 'UNCHANGED', added, updated, archived, droppedOverrides: dropped };
+  return { status: added || updated || archived ? 'APPLIED' : 'UNCHANGED', added, updated, archived, shared, droppedOverrides: dropped };
+}
+
+const sameSource = (row: { oid: string; perInterface: boolean; valueType: string; scale: number }, item: { oid: string; perInterface: boolean; valueType: string; scale: number }) =>
+  row.oid === item.oid && row.perInterface === item.perInterface && row.valueType === item.valueType && row.scale === item.scale;
+
+/**
+ * Re-applies every other link on the device at its applied version, so links that shared an item of a template that
+ * no longer polls that source (unlinked, changed or disabled) poll it themselves again. A sibling that can no longer
+ * be applied keeps its state and records the error code on its link.
+ */
+export async function reapplySiblings(tx: Tx, deviceId: string, exceptLinkId: string | null) {
+  const siblings = await tx.metricTemplateLink.findMany({ where: { deviceId, ...(exceptLinkId ? { id: { not: exceptLinkId } } : {}) }, orderBy: { createdAt: 'asc' } });
+  for (const sibling of siblings) {
+    const version = await tx.metricTemplateVersion.findUnique({ where: { templateId_version: { templateId: sibling.templateId, version: sibling.appliedVersion } } });
+    if (!version) continue;
+    try {
+      await applyLink(tx, sibling, asDefinition(version.definition), sibling.appliedVersion);
+    } catch (error) {
+      // applyLink only throws before writing (key conflicts), so the transaction is still usable.
+      if (!(error instanceof ConflictException)) throw error;
+      await tx.metricTemplateLink.update({ where: { id: sibling.id }, data: { lastErrorCode: 'METRIC_KEY_CONFLICT' } });
+    }
+  }
 }
 
 /** Archives everything a link created on its device (history and trends stay), then deletes the link. */
@@ -89,7 +124,8 @@ export async function unlinkLink(tx: Tx, linkId: string, now = new Date()) {
     tx.metricItem.updateMany({ where: { linkId, archivedAt: null }, data: { archivedAt: now, enabled: false } }),
     tx.metricAlertRule.updateMany({ where: { linkId, archivedAt: null }, data: { archivedAt: now, enabled: false } }),
   ]);
-  await tx.metricTemplateLink.delete({ where: { id: linkId } });
+  const link = await tx.metricTemplateLink.delete({ where: { id: linkId } });
+  await reapplySiblings(tx, link.deviceId, null);
   return { items: items.count, rules: archivedRules.count };
 }
 
@@ -342,7 +378,11 @@ export class MetricTemplatesService implements OnModuleInit {
         await this.access.assertDevice(user, 'UPDATE', link.deviceId);
         const errors = validateOverrides(pruneOverrides(asOverrides(link.overrides), definition).kept, definition);
         if (errors.length) throw invalid(errors, 'METRIC_OVERRIDE_INVALID', 'As alterações deste equipamento não são válidas na nova versão.');
-        const applied = await this.prisma.$transaction((tx) => applyLink(tx, link, definition, template.currentVersion));
+        const applied = await this.prisma.$transaction(async (tx) => {
+          const result = await applyLink(tx, link, definition, template.currentVersion);
+          if (result.status === 'APPLIED') await reapplySiblings(tx, link.deviceId, link.id);
+          return result;
+        });
         results.push({ deviceId: link.deviceId, ...applied });
       } catch (error) {
         const failure = publicError(error);
@@ -465,6 +505,7 @@ export class MetricTemplatesService implements OnModuleInit {
     await this.prisma.$transaction(async (tx) => {
       const row = await tx.metricTemplateLink.update({ where: { id: link.id }, data: { overrides: json(next) } });
       await applyLink(tx, row, definition, link.appliedVersion);
+      if (kind === 'items') await reapplySiblings(tx, deviceId, link.id);
     });
     await this.audit.record({ userId: user.id, action: 'METRIC_OVERRIDE_UPDATED', entityType: 'Device', entityId: deviceId, metadata: { templateId: link.templateId, kind: kind === 'items' ? 'ITEM' : 'RULE', key, before, after: entry } });
     return this.device(user, deviceId);

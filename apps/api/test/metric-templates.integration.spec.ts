@@ -68,7 +68,9 @@ test('linking is idempotent, refuses devices without SNMP, and materialises item
   assert.equal((await service.link(admin, generic.id, [deviceA])).results[0].status, 'ALREADY_LINKED');
   assert.equal((await service.link(admin, sw.id, [deviceA])).results[0].status, 'LINKED', 'Generic and Switch interfaces coexist on one device');
   const items = await prisma.metricItem.findMany({ where: { deviceId: deviceA, archivedAt: null } });
-  assert.deepEqual(items.map((item) => item.key).sort(), ['if.in_octets', 'if.out_octets', 'sw.if.in_errors', 'sw.if.in_octets', 'sw.if.oper_status', 'sw.if.out_octets', 'sys.uptime']);
+  // Link-time dedupe: Switch's traffic counters read the same OIDs as Generic's, so they are polled once (by Generic).
+  assert.deepEqual(items.map((item) => item.key).sort(), ['if.in_octets', 'if.out_octets', 'sw.if.in_errors', 'sw.if.oper_status', 'sys.uptime']);
+  assert.equal(new Set(items.map((item) => item.oid)).size, items.length, 'one item per OID');
   const rules = await prisma.metricAlertRule.findMany({ where: { deviceId: deviceA, archivedAt: null } });
   assert.deepEqual(rules.map((rule) => rule.key).sort(), ['sw.if.in_errors_high', 'sw.if.link_down', 'sys.no_data']);
   assert.ok(audit.some((entry) => entry.action === 'METRIC_TEMPLATE_LINKED' && entry.entityId === deviceA));
@@ -192,11 +194,45 @@ test('unlink archives the device\'s items and rules (history kept); relinking re
   const sw = await builtIn('switch-interfaces-snmp');
   const before = await prisma.metricItem.findUnique({ where: { deviceId_key: { deviceId: deviceA, key: 'sw.if.in_errors' } } });
   const result = await service.unlink(admin, sw.id, deviceA);
-  assert.equal(result.archivedItems, 4);
+  assert.equal(result.archivedItems, 2, 'its traffic counters were shared from Generic, not its own');
   assert.equal(result.archivedRules, 2);
   assert.ok(await prisma.metricSample.count({ where: { itemId: before!.id } }) > 0, 'samples stay');
   assert.equal((await service.link(admin, sw.id, [deviceA])).results[0].status, 'LINKED');
   const after = await prisma.metricItem.findUnique({ where: { deviceId_key: { deviceId: deviceA, key: 'sw.if.in_errors' } } });
   assert.equal(after!.id, before!.id);
   assert.equal(after!.archivedAt, null);
+});
+
+test('link-time dedupe: a shared source is handed back when its owner is unlinked or disables it', async () => {
+  const generic = await builtIn('generic-snmp-device');
+  const sw = await builtIn('switch-interfaces-snmp');
+  const active = async () => prisma.metricItem.findMany({ where: { deviceId: deviceA, archivedAt: null }, orderBy: { key: 'asc' } });
+  const pollers = (rows: Array<{ oid: string; enabled: boolean }>, oid: string) => rows.filter((row) => row.oid === oid && row.enabled).length;
+  const IN_OCTETS = '1.3.6.1.2.1.31.1.1.1.6';
+
+  // Generic (the owner) goes: Switch polls the traffic counters itself.
+  await service.unlink(admin, generic.id, deviceA);
+  let rows = await active();
+  assert.deepEqual(rows.map((row) => row.key), ['sw.if.in_errors', 'sw.if.in_octets', 'sw.if.oper_status', 'sw.if.out_octets']);
+
+  // Generic comes back: now the newer link, it shares Switch's counters instead of polling them twice.
+  const relinked = await service.link(admin, generic.id, [deviceA]);
+  assert.equal(relinked.results[0].status, 'LINKED');
+  rows = await active();
+  assert.deepEqual(rows.map((row) => row.key), ['sw.if.in_errors', 'sw.if.in_octets', 'sw.if.oper_status', 'sw.if.out_octets', 'sys.uptime']);
+  assert.equal(pollers(rows, IN_OCTETS), 1);
+
+  // The owner disables its copy on this device: Generic takes the source over, still one poller.
+  await service.updateOverride(admin, deviceA, 'items', 'sw.if.in_octets', { enabled: false });
+  rows = await active();
+  assert.equal(pollers(rows, IN_OCTETS), 1);
+  assert.equal(rows.find((row) => row.oid === IN_OCTETS && row.enabled)!.key, 'if.in_octets');
+
+  // Re-enabled: the older link (Switch) owns it again and Generic's copy is archived.
+  await service.updateOverride(admin, deviceA, 'items', 'sw.if.in_octets', { reset: ['enabled'] });
+  rows = await active();
+  assert.equal(pollers(rows, IN_OCTETS), 1);
+  assert.equal(rows.find((row) => row.oid === IN_OCTETS && row.enabled)!.key, 'sw.if.in_octets');
+  const view = await service.device(admin, deviceA);
+  assert.equal(view.items.filter((item) => item.oid === IN_OCTETS).length, 1, 'the Metrics tab lists the source once');
 });
