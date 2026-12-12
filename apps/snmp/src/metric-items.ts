@@ -14,6 +14,7 @@ type GetFn = (session: Session, oids: string[]) => Promise<any[]>;
 export type MetricOutcome = 'OK' | 'TIMEOUT' | 'NO_SUCH_OBJECT' | 'INVALID_VALUE' | 'COUNTER_RESET' | 'ERROR';
 export type PolledInterface = { ifIndex: number; name?: string; description?: string; adminUp?: boolean };
 export type DueItem = { id: string; oid: string; perInterface: boolean; valueType: 'GAUGE' | 'COUNTER'; scale: number; intervalMinutes: number; lastPolledAt: Date | null };
+/** lastOkAt is when lastRaw was read: both only move on a read that returned a number (never on timeouts or errors). */
 export type PreviousInstance = { lastRaw: string | null; lastObservedAt: Date; lastOkAt: Date | null };
 export type MetricReading = { itemId: string; instance: string; label: string | null; adminUp: boolean | null; outcome: MetricOutcome; value: number | null; raw: string | null };
 
@@ -27,6 +28,11 @@ export const DAILY_TREND_RETENTION_DAYS = 730;
 /** Hours of raw samples re-aggregated on every rollup pass (idempotent upsert), so a missed pass heals itself. */
 export const ROLLUP_LOOKBACK_HOURS = 72;
 const TWO_32 = 2n ** 32n;
+/**
+ * A Counter32 decrease is taken as a wrap only when the wrapped delta is under half the counter range, i.e. the previous
+ * value was close to 2^32 and the new one close to 0. Anything else (a reboot, a counter clear) is a reset.
+ */
+export const COUNTER32_MAX_WRAP_DELTA = 2n ** 31n;
 
 export function isDue(item: Pick<DueItem, 'intervalMinutes' | 'lastPolledAt'>, now: Date) {
   return !item.lastPolledAt || now.getTime() - item.lastPolledAt.getTime() >= item.intervalMinutes * 60_000 - METRIC_DUE_SLACK_MS;
@@ -54,9 +60,10 @@ export function rawNumber(varbind: { type?: number; value?: unknown }): { raw: s
 }
 
 /**
- * Turns one varbind into a sample. GAUGE: raw × scale. COUNTER: (raw − previous raw) / seconds × scale; a Counter32
- * that went down by wrapping is corrected by 2^32, any other decrease is a reset (no value, outcome COUNTER_RESET).
- * The first counter reading only primes the next rate (outcome OK, value null).
+ * Turns one varbind into a sample. GAUGE: raw × scale. COUNTER: (raw − previous raw) / seconds since that previous raw
+ * was read (lastOkAt, not lastObservedAt, which also moves on failed reads) × scale. A Counter32 decrease is a wrap
+ * (corrected by 2^32) only when plausible (COUNTER32_MAX_WRAP_DELTA); any other decrease is a reset: no value, outcome
+ * COUNTER_RESET, and the new raw primes the next rate. The first counter reading only primes (outcome OK, value null).
  */
 export function readingFromVarbind(varbind: { type?: number; value?: unknown } | undefined, item: Pick<DueItem, 'valueType' | 'scale'>, previous: PreviousInstance | undefined, now: Date): { outcome: MetricOutcome; value: number | null; raw: string | null } {
   if (!varbind) return { outcome: 'ERROR', value: null, raw: null };
@@ -68,11 +75,13 @@ export function readingFromVarbind(varbind: { type?: number; value?: unknown } |
     return Number.isFinite(value) ? { outcome: 'OK', value, raw: parsed.raw } : { outcome: 'INVALID_VALUE', value: null, raw: null };
   }
   if (!/^\d+$/.test(parsed.raw)) return { outcome: 'INVALID_VALUE', value: null, raw: null };
-  if (!previous?.lastRaw || !/^\d+$/.test(previous.lastRaw)) return { outcome: 'OK', value: null, raw: parsed.raw };
-  const seconds = (now.getTime() - previous.lastObservedAt.getTime()) / 1000;
+  if (!previous?.lastRaw || !/^\d+$/.test(previous.lastRaw) || !previous.lastOkAt) return { outcome: 'OK', value: null, raw: parsed.raw };
+  const seconds = (now.getTime() - previous.lastOkAt.getTime()) / 1000;
   if (seconds <= 0) return { outcome: 'OK', value: null, raw: parsed.raw };
-  let delta = BigInt(parsed.raw) - BigInt(previous.lastRaw);
-  if (delta < 0n && parsed.counter32 && BigInt(previous.lastRaw) < TWO_32) delta += TWO_32;
+  const current = BigInt(parsed.raw);
+  const before = BigInt(previous.lastRaw);
+  let delta = current - before;
+  if (delta < 0n && parsed.counter32 && before < TWO_32 && current < TWO_32 && TWO_32 - before + current < COUNTER32_MAX_WRAP_DELTA) delta += TWO_32;
   if (delta < 0n) return { outcome: 'COUNTER_RESET', value: null, raw: parsed.raw };
   return { outcome: 'OK', value: (Number(delta) / seconds) * item.scale, raw: parsed.raw };
 }
@@ -129,10 +138,11 @@ export async function storeReadings(prisma: PrismaClient, itemIds: string[], rea
   if (samples.length) writes.push(prisma.metricSample.createMany({ data: samples.map((reading) => ({ itemId: reading.itemId, instance: reading.instance, observedAt: now, value: reading.value, outcome: reading.outcome })) }));
   if (readings.length) {
     const r = readings;
-    // Keeps the previous raw value when this read failed, so the next good counter read still gets a rate.
+    // Keeps the previous raw value (and lastOkAt, the time it was read) when this read failed, so the next good counter
+    // read divides by the real time between the two raw values.
     writes.push(prisma.$executeRaw`
       INSERT INTO "MetricItemInstance" ("id", "itemId", "instance", "label", "adminUp", "lastObservedAt", "lastOutcome", "lastValue", "lastRaw", "lastOkAt")
-      SELECT gen_random_uuid(), x.item_id, x.instance, x.label, x.admin_up, ${now}, x.outcome::"MetricSampleOutcome", x.value, x.raw, CASE WHEN x.outcome = 'OK' AND x.value IS NOT NULL THEN ${now}::timestamp ELSE NULL END
+      SELECT gen_random_uuid(), x.item_id, x.instance, x.label, x.admin_up, ${now}, x.outcome::"MetricSampleOutcome", x.value, x.raw, CASE WHEN x.raw IS NOT NULL THEN ${now}::timestamp ELSE NULL END
       FROM unnest(${r.map((x) => x.itemId)}::uuid[], ${r.map((x) => x.instance)}::text[], ${r.map((x) => x.label)}::text[], ${r.map((x) => x.adminUp)}::boolean[], ${r.map((x) => x.outcome)}::text[], ${r.map((x) => x.value)}::float8[], ${r.map((x) => x.raw)}::text[])
         AS x(item_id, instance, label, admin_up, outcome, value, raw)
       ON CONFLICT ("itemId", "instance") DO UPDATE SET
@@ -152,44 +162,51 @@ const hourStart = (date: Date) => new Date(Math.floor(date.getTime() / 3_600_000
 const dayStart = (date: Date) => new Date(Math.floor(date.getTime() / 86_400_000) * 86_400_000);
 
 /**
- * Re-aggregates the last ROLLUP_LOOKBACK_HOURS of complete hours into HOUR trends, and the days those hours touch into
- * DAY trends (from the hourly rows, weighted by count). Idempotent: rows are upserted on (item, instance, period, bucket).
- * Only OK samples with a value count; gaps stay gaps. Buckets are UTC.
+ * Aggregates complete hours of raw samples into HOUR trends, and the days those hours touch into DAY trends (from the
+ * hourly rows, weighted by count). Per item it starts at the older of its watermark (rolledUpUntil) and the last
+ * ROLLUP_LOOKBACK_HOURS, so hours a missed pass skipped are caught up and late samples are re-aggregated; items never
+ * rolled up start at their first sample. Then the watermark moves to the current hour. Idempotent (upserts on
+ * item, instance, period, bucket). Only OK samples with a value count; gaps stay gaps. Buckets are UTC.
  */
 export async function rollupMetricTrends(prisma: PrismaClient, now = new Date()) {
   const to = hourStart(now);
-  const from = new Date(to.getTime() - ROLLUP_LOOKBACK_HOURS * 3_600_000);
-  const hourly = await prisma.$executeRaw`
-    INSERT INTO "MetricTrend" ("id", "itemId", "instance", "period", "bucketStart", "min", "avg", "max", "count")
-    SELECT gen_random_uuid(), "itemId", "instance", 'HOUR'::"MetricTrendPeriod", date_trunc('hour', "observedAt"), min("value"), avg("value"), max("value"), count(*)::int
-    FROM "MetricSample"
-    WHERE "observedAt" >= ${from} AND "observedAt" < ${to} AND "outcome" = 'OK' AND "value" IS NOT NULL
-    GROUP BY "itemId", "instance", date_trunc('hour', "observedAt")
-    ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`;
-  const dayFrom = dayStart(from);
-  const daily = await prisma.$executeRaw`
-    INSERT INTO "MetricTrend" ("id", "itemId", "instance", "period", "bucketStart", "min", "avg", "max", "count")
-    SELECT gen_random_uuid(), "itemId", "instance", 'DAY'::"MetricTrendPeriod", date_trunc('day', "bucketStart"), min("min"), sum("avg" * "count") / sum("count"), max("max"), sum("count")::int
-    FROM "MetricTrend"
-    WHERE "period" = 'HOUR' AND "bucketStart" >= ${dayFrom} AND "bucketStart" < ${to}
-    GROUP BY "itemId", "instance", date_trunc('day', "bucketStart")
-    ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`;
+  const lookback = new Date(to.getTime() - ROLLUP_LOOKBACK_HOURS * 3_600_000);
+  const [hourly, daily] = await prisma.$transaction([
+    prisma.$executeRaw`
+      WITH bounds AS (SELECT "id", LEAST(COALESCE("rolledUpUntil", '-infinity'::timestamp), ${lookback}::timestamp) AS from_at FROM "MetricItem")
+      INSERT INTO "MetricTrend" ("id", "itemId", "instance", "period", "bucketStart", "min", "avg", "max", "count")
+      SELECT gen_random_uuid(), s."itemId", s."instance", 'HOUR'::"MetricTrendPeriod", date_trunc('hour', s."observedAt"), min(s."value"), avg(s."value"), max(s."value"), count(*)::int
+      FROM "MetricSample" s JOIN bounds b ON b."id" = s."itemId"
+      WHERE s."observedAt" >= b.from_at AND s."observedAt" < ${to} AND s."outcome" = 'OK' AND s."value" IS NOT NULL
+      GROUP BY s."itemId", s."instance", date_trunc('hour', s."observedAt")
+      ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`,
+    prisma.$executeRaw`
+      WITH bounds AS (SELECT "id", date_trunc('day', LEAST(COALESCE("rolledUpUntil", '-infinity'::timestamp), ${lookback}::timestamp)) AS from_at FROM "MetricItem")
+      INSERT INTO "MetricTrend" ("id", "itemId", "instance", "period", "bucketStart", "min", "avg", "max", "count")
+      SELECT gen_random_uuid(), t."itemId", t."instance", 'DAY'::"MetricTrendPeriod", date_trunc('day', t."bucketStart"), min(t."min"), sum(t."avg" * t."count") / sum(t."count"), max(t."max"), sum(t."count")::int
+      FROM "MetricTrend" t JOIN bounds b ON b."id" = t."itemId"
+      WHERE t."period" = 'HOUR' AND t."bucketStart" >= b.from_at AND t."bucketStart" < ${to}
+      GROUP BY t."itemId", t."instance", date_trunc('day', t."bucketStart")
+      ON CONFLICT ("itemId", "instance", "period", "bucketStart") DO UPDATE SET "min" = EXCLUDED."min", "avg" = EXCLUDED."avg", "max" = EXCLUDED."max", "count" = EXCLUDED."count"`,
+    prisma.$executeRaw`UPDATE "MetricItem" SET "rolledUpUntil" = ${to} WHERE "rolledUpUntil" IS NULL OR "rolledUpUntil" < ${to}`,
+  ]);
   return { hourly, daily };
 }
 
 /**
- * Removes raw samples older than their item's retentionDays (trends stay), hourly trends older than 90 days and daily
- * trends older than 730 days. Raw rows are only removed once they are older than the rollup lookback, so every removed
- * hour has already been aggregated.
+ * Rolls up any hours not yet aggregated, then removes raw samples older than their item's retentionDays (trends stay),
+ * hourly trends older than 90 days and daily trends older than 730 days. Raw rows are only removed below the item's
+ * rollup watermark (rolledUpUntil), so no hour is deleted before it was aggregated; an item never rolled up keeps them.
  */
 export async function pruneMetricHistory(prisma: PrismaClient, now = new Date()) {
-  const rolledUpBefore = new Date(hourStart(now).getTime() - 3_600_000);
+  const trends = await rollupMetricTrends(prisma, now);
   const raw = await prisma.$executeRaw`
     DELETE FROM "MetricSample" s USING "MetricItem" i
-    WHERE s."itemId" = i."id" AND s."observedAt" < ${now}::timestamp - make_interval(days => i."retentionDays") AND s."observedAt" < ${rolledUpBefore}`;
+    WHERE s."itemId" = i."id" AND i."rolledUpUntil" IS NOT NULL AND s."observedAt" < i."rolledUpUntil"
+      AND s."observedAt" < ${now}::timestamp - make_interval(days => i."retentionDays")`;
   const [hourly, daily] = await prisma.$transaction([
     prisma.metricTrend.deleteMany({ where: { period: 'HOUR', bucketStart: { lt: new Date(now.getTime() - HOURLY_TREND_RETENTION_DAYS * 86_400_000) } } }),
     prisma.metricTrend.deleteMany({ where: { period: 'DAY', bucketStart: { lt: new Date(now.getTime() - DAILY_TREND_RETENTION_DAYS * 86_400_000) } } }),
   ]);
-  return { raw, hourly: hourly.count, daily: daily.count };
+  return { raw, hourly: hourly.count, daily: daily.count, trends };
 }

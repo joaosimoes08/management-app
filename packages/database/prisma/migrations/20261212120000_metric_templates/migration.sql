@@ -78,6 +78,7 @@ CREATE TABLE "MetricItem" (
     "enabled" BOOLEAN NOT NULL DEFAULT true,
     "archivedAt" TIMESTAMP(3),
     "lastPolledAt" TIMESTAMP(3),
+    "rolledUpUntil" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 

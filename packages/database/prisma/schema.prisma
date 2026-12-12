@@ -2361,6 +2361,8 @@ model MetricItem {
   enabled         Boolean              @default(true)
   archivedAt      DateTime?
   lastPolledAt    DateTime?
+  /// Rollup watermark: raw samples before this hour are aggregated into HOUR trends; raw pruning never goes past it.
+  rolledUpUntil   DateTime?
   device          Device               @relation(fields: [deviceId], references: [id], onDelete: Cascade)
   link            MetricTemplateLink?  @relation(fields: [linkId], references: [id], onDelete: SetNull)
   instances       MetricItemInstance[]

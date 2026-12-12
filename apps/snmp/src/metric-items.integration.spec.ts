@@ -15,6 +15,7 @@ const skip = /[_-]test(?:\?|$)/i.test(databaseUrl) ? false : 'needs DATABASE_URL
 const keyring: SnmpKeyring = { activeKeyId: 'test', keys: { test: Uint8Array.from(randomBytes(32)) } };
 const deviceId = 'b8000000-0000-4000-8000-000000000001';
 const IN_ERRORS = '1.3.6.1.2.1.2.2.1.14';
+const otherDeviceId = 'b8000000-0000-4000-8000-000000000002';
 
 function freeUdpPort() {
   return new Promise<number>((resolve, reject) => {
@@ -28,12 +29,12 @@ describe('template metric collection against a controlled agent', { skip }, () =
   let prisma: PrismaClient;
   let agent: any;
   let port: number;
-  const cleanup = async () => { await prisma.metricItem.deleteMany({ where: { deviceId } }); await prisma.device.deleteMany({ where: { id: deviceId } }); };
+  const cleanup = async () => { await prisma.metricItem.deleteMany({ where: { deviceId: { in: [deviceId, otherDeviceId] } } }); await prisma.device.deleteMany({ where: { id: { in: [deviceId, otherDeviceId] } } }); };
 
   before(async () => {
     prisma = new PrismaClient();
     await cleanup();
-    await prisma.device.create({ data: { id: deviceId, name: 'metrics-agent', type: 'SWITCH' } });
+    await prisma.device.createMany({ data: [{ id: deviceId, name: 'metrics-agent', type: 'SWITCH' }, { id: otherDeviceId, name: 'metrics-stub', type: 'SWITCH' }] });
     port = await freeUdpPort();
     agent = snmp.createAgent({ address: '127.0.0.1', port, disableAuthorization: false, accessControlModelType: snmp.AccessControlModelType.Simple, engineID: '8000b983800102030405060708090a0c' }, () => undefined);
     agent.getAuthorizer().addCommunity('metrics-community');
@@ -110,5 +111,48 @@ describe('template metric collection against a controlled agent', { skip }, () =
     assert.ok(pruned.raw >= 1 && pruned.hourly >= 1);
     assert.equal(await prisma.metricSample.count({ where: { itemId: uptime.id } }), 2, 'recent raw samples stay');
     assert.equal(await prisma.metricTrend.count({ where: { itemId: uptime.id, period: 'DAY' } }), 2, 'a 100-day-old daily trend stays (730 d)');
+  });
+
+  it('a counter rate after a timeout divides by the time since the last good read', async () => {
+    const item = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'if.in_octets', name: 'In', oid: '1.3.6.1.2.1.31.1.1.1.6', perInterface: true, valueType: 'COUNTER', unit: 'B/s', intervalMinutes: 5 } });
+    const interfaces = [{ ifIndex: 1, name: 'eth0', adminUp: true }];
+    const t0 = new Date('2026-12-12T10:00:00Z');
+    const answer = (value: bigint) => async (_session: unknown, oids: string[]) => oids.map((oid) => ({ oid, type: snmp.ObjectType.Counter64, value: Buffer.from(value.toString(16).padStart(16, '0'), 'hex') }));
+    const timeout = async () => { throw Object.assign(new Error('timed out'), { name: 'RequestTimedOutError' }); };
+    await collectTemplateMetrics(prisma, otherDeviceId, {} as never, interfaces, t0, answer(0n));
+    await collectTemplateMetrics(prisma, otherDeviceId, {} as never, interfaces, new Date(t0.getTime() + 300_000), timeout);
+    const afterTimeout = await prisma.metricItemInstance.findUniqueOrThrow({ where: { itemId_instance: { itemId: item.id, instance: '1' } } });
+    assert.equal(afterTimeout.lastOutcome, 'TIMEOUT');
+    assert.equal(afterTimeout.lastRaw, '0', 'the last good raw value is kept');
+    assert.equal(afterTimeout.lastOkAt!.getTime(), t0.getTime(), 'and so is the time it was read');
+    await collectTemplateMetrics(prisma, otherDeviceId, {} as never, interfaces, new Date(t0.getTime() + 600_000), answer(60_000n));
+    const samples = await prisma.metricSample.findMany({ where: { itemId: item.id }, orderBy: { observedAt: 'asc' } });
+    assert.deepEqual(samples.map((sample) => [sample.outcome, sample.value]), [['TIMEOUT', null], ['OK', 100]], '60,000 B over 600 s, not over the 300 s since the timeout');
+  });
+
+  it('pruning first rolls up hours a missed pass skipped (beyond the 72 h lookback), then deletes only rolled-up raw rows', async () => {
+    const item = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'sys.uptime', name: 'Uptime', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 1 } });
+    const now = new Date('2026-12-12T12:30:00Z');
+    const hoursAgo = (hours: number) => new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000 - hours * 3_600_000 + 60_000);
+    // Watermark 100 h back: rollup passes missed for ~4 days (beyond the 72 h lookback).
+    await prisma.metricItem.update({ where: { id: item.id }, data: { rolledUpUntil: hoursAgo(100) } });
+    await prisma.metricSample.createMany({ data: [
+      { itemId: item.id, instance: '', observedAt: hoursAgo(90), value: 5, outcome: 'OK' },
+      { itemId: item.id, instance: '', observedAt: hoursAgo(2), value: 7, outcome: 'OK' },
+    ] });
+    const result = await pruneMetricHistory(prisma, now);
+    assert.ok(result.trends.hourly >= 2);
+    const hourly = await prisma.metricTrend.findMany({ where: { itemId: item.id, period: 'HOUR' }, orderBy: { bucketStart: 'asc' } });
+    assert.deepEqual(hourly.map((trend) => trend.avg), [5, 7], 'the 90-hour-old hour was rolled up before its raw row went');
+    assert.deepEqual((await prisma.metricSample.findMany({ where: { itemId: item.id } })).map((sample) => sample.value), [7], 'raw past the 1-day retention is gone');
+    const after = await prisma.metricItem.findUniqueOrThrow({ where: { id: item.id } });
+    assert.equal(after.rolledUpUntil!.toISOString(), '2026-12-12T12:00:00.000Z');
+
+    // An item that was never rolled up keeps its raw rows until a rollup covered them.
+    const fresh = await prisma.metricItem.create({ data: { deviceId: otherDeviceId, key: 'sys.uptime2', name: 'Uptime 2', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', retentionDays: 1 } });
+    await prisma.metricSample.create({ data: { itemId: fresh.id, instance: '', observedAt: hoursAgo(200), value: 9, outcome: 'OK' } });
+    await pruneMetricHistory(prisma, now);
+    assert.equal(await prisma.metricTrend.count({ where: { itemId: fresh.id, period: 'HOUR' } }), 1, 'its first rollup starts at its oldest sample');
+    assert.equal(await prisma.metricSample.count({ where: { itemId: fresh.id } }), 0);
   });
 });
