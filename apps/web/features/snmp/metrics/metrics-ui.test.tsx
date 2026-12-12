@@ -228,6 +228,42 @@ describe('Template editor', () => {
     expect(JSON.parse(String(puts[0]?.body))).toMatchObject({ expectedVersion: 3, expectedRevision: 5, name: 'Switch base B' });
   });
 
+  it('keeps the loaded template as the baseline after a mid-edit refetch: Save label, dirty state and the PUT body use the loaded version', async () => {
+    let current = template();
+    const puts: RequestInit[] = [];
+    mockedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/metrics/templates/tpl-1' && init?.method === 'PUT') { puts.push(init); throw new ApiRequestError('conflict', 409, { code: 'METRIC_TEMPLATE_VERSION_CONFLICT', details: { currentVersion: 5 } }); }
+      if (url === '/api/v1/metrics/templates/tpl-1') return current;
+      return {};
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><TemplateEditor {...editorProps} canWrite canOperate /></QueryClientProvider>);
+    const name = await screen.findByDisplayValue('Switch base');
+    fireEvent.change(name, { target: { value: 'Switch base B' } });
+    expect(screen.getByRole('button', { name: /Guardar v3/ })).toBeEnabled();
+    // Someone else saves v5 (new definition and description); a background refetch brings it in while this draft is open.
+    const other = template();
+    current = template({ currentVersion: 5, revision: 9, description: 'Saved in tab A', definition: { ...other.definition, rules: [{ ...other.definition.rules[0], threshold: 70 }] } });
+    await client.refetchQueries();
+    await waitFor(() => expect(mockedFetch.mock.calls.filter(([url]) => url === '/api/v1/metrics/templates/tpl-1').length).toBeGreaterThan(1));
+    // Label follows the loaded version (v3, name-only change), not the refetched one (v5/v6).
+    expect(screen.getByRole('button', { name: /Guardar v3/ })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Guardar v[56]/ })).not.toBeInTheDocument();
+    // Typing the loaded name back makes the draft clean again: dirty compares with the loaded template, not the refetched one.
+    fireEvent.change(screen.getByDisplayValue('Switch base B'), { target: { value: 'Switch base' } });
+    expect(screen.getByRole('button', { name: /Guardar v3/ })).toBeDisabled();
+    expect(screen.queryByText('Não guardado')).not.toBeInTheDocument();
+    // Edit again and save: the body is relative to the loaded state (no definition, no refetched description).
+    fireEvent.change(screen.getByDisplayValue('Switch base'), { target: { value: 'Switch base C' } });
+    expect(screen.getByText('Não guardado')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Guardar v3/ }));
+    await screen.findByRole('alert');
+    const body = JSON.parse(String(puts[0]?.body));
+    expect(body).toMatchObject({ expectedVersion: 3, expectedRevision: 5, name: 'Switch base C' });
+    expect(body.definition).toBeUndefined();
+    expect(body.description).toBeUndefined();
+  });
+
   it('shows the not-found error when the template no longer exists', async () => {
     mockedFetch.mockRejectedValue(new ApiRequestError('gone', 404, { code: 'METRIC_TEMPLATE_NOT_FOUND' }));
     wrap(<TemplateEditor {...editorProps} canWrite canOperate />);

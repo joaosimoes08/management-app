@@ -55,15 +55,18 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const [propagating, setPropagating] = useState<number | null>(null);
   const [cloning, setCloning] = useState(false);
   const [linking, setLinking] = useState(false);
-  const base = template ? toDraft(template) : blank;
+  /**
+   * The template as it was when the draft was started. While a draft is open, a background refetch does not move the
+   * baseline: base/dirty, the Save label and expectedVersion/expectedRevision all refer to the state the edits were made on.
+   */
+  const [loaded, setLoaded] = useState<MetricTemplate | null>(null);
+  const origin = draft !== null && loaded ? loaded : template;
+  const base = origin ? toDraft(origin) : blank;
   const current = draft ?? base;
   const dirty = draft !== null && !sameJson(draft, base);
   const isNew = !templateId;
   const readOnly = !canWrite || Boolean(template?.builtIn);
-  /** The version and revision the draft was started from: saves send these as expectedVersion / expectedRevision even if the template is refetched mid-edit. */
-  const [draftVersion, setDraftVersion] = useState<number | null>(null);
-  const [draftRevision, setDraftRevision] = useState<number | null>(null);
-  const update = (patch: Partial<Draft>) => { if (draft === null) { setDraftVersion(template?.currentVersion ?? null); setDraftRevision(template?.revision ?? null); } setDraft({ ...current, ...patch }); };
+  const update = (patch: Partial<Draft>) => { if (draft === null) setLoaded(template ?? null); setDraft({ ...current, ...patch }); };
   const updateDefinition = (patch: Partial<TemplateDefinition>) => update({ definition: { ...current.definition, ...patch } });
   const fieldErrors = useMemo(() => metricFieldErrors(saveError), [saveError]);
   const errorsFor = (list: 'items' | 'rules', index: number) => fieldErrors.filter((error) => { const at = parsePath(error.path); return at.list === list && at.index === index; });
@@ -74,15 +77,15 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
     mutationFn: async () => {
       const body = { name: current.name.trim(), description: current.description.trim() || undefined, changeNote: changeNote.trim() || undefined };
       if (isNew) return createMetricTemplate({ ...body, definition: current.definition });
-      return updateMetricTemplate(template!.id, { expectedVersion: draftVersion ?? template!.currentVersion, expectedRevision: draftRevision ?? template!.revision, ...body, definition: sameJson(current.definition, base.definition) ? undefined : current.definition });
+      return updateMetricTemplate(template!.id, { expectedVersion: origin!.currentVersion, expectedRevision: origin!.revision, ...body, definition: sameJson(current.definition, base.definition) ? undefined : current.definition });
     },
     onSuccess: (saved) => {
       setSaveError(null);
       void queryClient.invalidateQueries({ queryKey: metricsKeys.templates });
       if (isNew) { onOpen(saved.id); return; }
-      const newVersion = saved.currentVersion > (template?.currentVersion ?? 0);
+      const newVersion = saved.currentVersion > (origin?.currentVersion ?? 0);
       queryClient.setQueryData(metricsKeys.template(saved.id), saved);
-      setDraft(null); setDraftVersion(null); setDraftRevision(null); setChangeNote(''); setEditItem(null); setEditRule(null);
+      setDraft(null); setLoaded(null); setChangeNote(''); setEditItem(null); setEditRule(null);
       setNotice(newVersion ? t('metrics.editor.savedVersion', undefined, { version: saved.currentVersion }) : t('metrics.editor.saved'));
       if (newVersion && canWrite && saved.links.some((link) => link.appliedVersion < saved.currentVersion)) setPropagating(saved.currentVersion);
     },
@@ -96,7 +99,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
 
   const discard = async () => {
     if (!dirty) return;
-    if (await confirm({ title: t('metrics.editor.discardTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.discard'), destructive: true })) { setDraft(null); setDraftVersion(null); setDraftRevision(null); setSaveError(null); setEditItem(null); setEditRule(null); }
+    if (await confirm({ title: t('metrics.editor.discardTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.discard'), destructive: true })) { setDraft(null); setLoaded(null); setSaveError(null); setEditItem(null); setEditRule(null); }
   };
   const back = async () => {
     if (dirty && !(await confirm({ title: t('metrics.editor.leaveTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.leave'), destructive: true }))) return;
@@ -106,7 +109,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const keepEditing = () => setSaveError(null);
   const loadLatest = async () => {
     if (dirty && !(await confirm({ title: t('metrics.editor.conflict.loadTitle'), message: t('metrics.editor.conflict.loadMessage'), confirmLabel: t('metrics.editor.conflict.loadLatest'), destructive: true }))) return;
-    setSaveError(null); setDraft(null); setDraftVersion(null); setDraftRevision(null); setEditItem(null); setEditRule(null); await refetch(); setNotice(t('metrics.editor.reloaded'));
+    setSaveError(null); setDraft(null); setLoaded(null); setEditItem(null); setEditRule(null); await refetch(); setNotice(t('metrics.editor.reloaded'));
   };
   const askUnlink = async (deviceId: string, name: string) => {
     if (await confirm({ title: t('metrics.unlink.title'), message: t('metrics.unlink.message', undefined, { template: current.name, device: name }), confirmLabel: t('metrics.unlink.confirm'), destructive: true })) unlink.mutate(deviceId);
@@ -128,7 +131,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   if (!isNew && isLoading) return <div className="empty-context" role="status"><strong>{t('metrics.editor.loading')}</strong></div>;
   if (!isNew && (isError || !template)) return <><PageToolbarPortal><div className="metrics-toolbar"><button type="button" className="topbar-action secondary-button snmp-action-button" onClick={onBack}><ArrowLeft size={14} /> {t('metrics.editor.allTemplates')}</button></div></PageToolbarPortal><div className="ipam-alert error" role="alert"><X size={15} />{metricErrorMessage(t, loadError)}</div></>;
 
-  const nextVersion = isNew ? 1 : template!.currentVersion + (sameJson(current.definition, base.definition) ? 0 : 1);
+  const nextVersion = isNew ? 1 : origin!.currentVersion + (sameJson(current.definition, base.definition) ? 0 : 1);
   const canSave = !readOnly && (isNew ? Boolean(current.name.trim()) : dirty) && !save.isPending;
   const saveReason = readOnly ? undefined : isNew && !current.name.trim() ? t('metrics.editor.nameRequired') : !isNew && !dirty ? t('metrics.editor.noChanges') : undefined;
   const addItemReason = current.definition.items.length >= METRIC_LIMITS.itemsPerTemplate ? t('metrics.editor.itemLimit', undefined, { count: METRIC_LIMITS.itemsPerTemplate }) : undefined;
