@@ -32,6 +32,8 @@ export const ROLLUP_LOOKBACK_HOURS = 72;
 const TWO_32 = 2n ** 32n;
 /** Octets per second assumed for an octet counter whose interface speed is unknown (1 Gbit/s). */
 export const OCTET_COUNTER_CAP_BYTES_PER_SECOND = 1.25e8;
+/** From this maxDelta on, a Counter32 wrap cannot be told apart from a reboot: such drops are resets. */
+export const COUNTER32_AMBIGUOUS_DELTA = 2n ** 31n;
 /** Headroom over the interface's line rate when bounding a plausible wrap. */
 export const WRAP_SPEED_MARGIN = 1.1;
 /** IF-MIB octet columns (ifInOctets, ifOutOctets, ifHCInOctets, ifHCOutOctets). */
@@ -58,10 +60,16 @@ export function counter32MaxDelta(item: CounterContext, seconds: number): number
 /**
  * A Counter32 decrease is a wrap only when the previous value was within maxDelta of 2^32, the new one is at most
  * maxDelta, and the wrapped increase itself is at most maxDelta. Anything else (a reboot, a counter clear) is a reset.
+ *
+ * When maxDelta reaches 2^31 (an octet counter with an unknown speed on intervals over ~34 s, or a fast port) a wrap and
+ * a reboot can no longer be told apart, so the drop is a reset: a real wrap then loses one sample (an honest gap),
+ * whereas a reboot read as a wrap would draw a false spike and could fire an alert. Counter32 octet data is unreliable
+ * on fast links; prefer the 64-bit HC counters (ifHCInOctets/ifHCOutOctets), which the built-in templates use.
  */
 export function isCounter32Wrap(before: bigint, current: bigint, maxDelta: number | null) {
   if (maxDelta === null || before >= TWO_32 || current >= TWO_32 || current >= before) return false;
   const max = BigInt(Math.floor(Math.min(maxDelta, Number(TWO_32))));
+  if (max >= COUNTER32_AMBIGUOUS_DELTA) return false;
   return before >= TWO_32 - max && current <= max && TWO_32 - before + current <= max;
 }
 

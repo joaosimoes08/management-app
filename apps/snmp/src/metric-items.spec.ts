@@ -91,6 +91,19 @@ test('Counter32: a real wrap near 2^32 is corrected by 2^32', () => {
   assert.equal(readingFromVarbind({ type: snmp.ObjectType.Counter64, value: Buffer.from('4e20', 'hex') }, octets, previous, now).outcome, 'COUNTER_RESET');
 });
 
+test('Counter32: when maxDelta reaches 2^31 a wrap cannot be told from a reboot, so a drop is a reset', () => {
+  const previous = { lastRaw: '3000000000', lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
+  // Unknown speed: 1.25e8 B/s × 300 s = 37.5 GB ≥ 2^31.
+  assert.deepEqual(readingFromVarbind(c32(100), { ...octets, speedMbps: null }, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '100' });
+  // Known 1 Gbit/s port: 1.25e8 B/s × 300 s × 1.1 ≥ 2^31.
+  assert.deepEqual(readingFromVarbind(c32(100), { ...octets, speedMbps: 1000 }, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '100' });
+  // Even a drop that looks exactly like a wrap (2^32 − 1000 → 1000) is a reset there.
+  const nearTop = { ...previous, lastRaw: String(2 ** 32 - 1000) };
+  assert.equal(readingFromVarbind(c32(1000), { ...octets, speedMbps: 1000 }, nearTop, now).outcome, 'COUNTER_RESET');
+  // Just under the limit a wrap is still corrected: 50 Mbit/s × 300 s × 1.1 = 2.06e9 < 2^31.
+  assert.deepEqual(readingFromVarbind(c32(1000), { ...octets, speedMbps: 50 }, nearTop, now), { outcome: 'OK', value: 2000 / 300, raw: '1000' });
+});
+
 test('Counter32: an error counter that wraps near 2^32 is a reset (non-octet counters never wrap)', () => {
   const previous = { lastRaw: String(2 ** 32 - 10), lastObservedAt: secondsAgo(300), lastOkAt: secondsAgo(300) };
   assert.deepEqual(readingFromVarbind(c32(5), inErrors, previous, now), { outcome: 'COUNTER_RESET', value: null, raw: '5' });
