@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiFetch } from '@/lib/api/client';
 import { ApiRequestError } from '@/lib/api/errors';
 import { DeviceMetricsPanel, activeMetricAlerts } from './device-metrics';
-import type { DeviceMetrics, MetricTemplate, MetricTemplateSummary } from './metrics-api';
+import { MetricHistoryChart, niceTicks } from './metric-history-chart';
+import type { DeviceMetrics, MetricHistory, MetricTemplate, MetricTemplateSummary } from './metrics-api';
 import { TemplateEditor } from './template-editor';
 import { MetricTemplatesView } from './templates-view';
 
@@ -145,8 +146,8 @@ describe('Template editor', () => {
 });
 
 describe('Device Metrics tab', () => {
-  const device = (metrics: DeviceMetrics) => mockedFetch.mockImplementation(async (url: string) => {
-    if (url === '/api/v1/metrics/devices/d1') return metrics;
+  const device = (metrics: DeviceMetrics) => mockedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === '/api/v1/metrics/devices/d1' || init?.method === 'PATCH') return metrics;
     if (url === '/api/v1/metrics/templates') return [summary(), builtIn];
     if (url.startsWith('/api/v1/metrics/devices/d1/items/')) return history;
     return {};
@@ -157,25 +158,56 @@ describe('Device Metrics tab', () => {
     wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate={false} />);
     expect(await screen.findByText('Valor medido zero')).toBeInTheDocument();
     expect(screen.getByText('Só administradores e operadores de rede podem ligar modelos e ajustar itens e regras.')).toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: 'Ligar modelo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ligar modelo' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Ajustar / })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Repor / })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Desligar modelo/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: /Intervalo/ })).not.toBeInTheDocument();
   });
 
-  it('operators get the joined link control, which explains why it is disabled, and unlinking asks first', async () => {
+  it('operators get a visible Link template button that opens a labelled picker; Link explains why it waits for a choice', async () => {
     device(deviceMetrics());
     wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
-    const group = await screen.findByRole('group', { name: 'Ligar modelo' });
-    const link = within(group).getByRole('button', { name: 'Ligar' });
-    await waitFor(() => expect(link).toHaveAttribute('aria-disabled', 'true'));
-    expect(link).toHaveAccessibleDescription('Escolha primeiro um modelo.');
-    fireEvent.click(link);
+    const open = await screen.findByRole('button', { name: 'Ligar modelo' });
+    await waitFor(() => expect(open).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(open);
+    const dialog = await screen.findByRole('dialog', { name: 'Ligar modelo' });
+    const submit = within(dialog).getByRole('button', { name: 'Ligar' });
+    expect(submit).toHaveAttribute('aria-disabled', 'true');
+    expect(submit).toHaveAccessibleDescription('Escolha primeiro um modelo.');
+    fireEvent.click(submit);
     expect(mockedFetch).not.toHaveBeenCalledWith(expect.stringContaining('/links'), expect.anything());
-    expect(screen.getAllByRole('button', { name: /^Ajustar / }).length).toBeGreaterThan(0);
+    const picker = within(dialog).getByRole('combobox', { name: 'Modelo a ligar' });
+    expect(within(picker).queryByRole('option', { name: /Switch base/ })).not.toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'tpl-b' } });
+    expect(submit).not.toHaveAttribute('aria-disabled');
+    fireEvent.click(submit);
+    await waitFor(() => expect(mockedFetch).toHaveBeenCalledWith('/api/v1/metrics/templates/tpl-b/links', expect.objectContaining({ method: 'POST', body: JSON.stringify({ deviceIds: ['d1'] }) })));
+  });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Desligar modelo Switch base' }));
+  it('keeps the Link template button visible but explains why it is disabled once every template is linked', async () => {
+    device(deviceMetrics({ links: [deviceMetrics().links[0], { ...deviceMetrics().links[0], templateId: 'tpl-b', templateName: 'Cisco CPU', builtIn: true }] }));
+    wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
+    const open = await screen.findByRole('button', { name: 'Ligar modelo' });
+    await waitFor(() => expect(open).toHaveAttribute('aria-disabled', 'true'));
+    expect(open).toHaveAccessibleDescription('Todos os modelos já estão ligados');
+    fireEvent.click(open);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('labels template chips: Built-in, the newer version ready to propagate, the override count and an unlink button with a tooltip that asks first', async () => {
+    device(deviceMetrics({ links: [{ templateId: 'tpl-b', templateName: 'Cisco CPU', builtIn: true, appliedVersion: 4, currentVersion: 5, outdated: true, overrides: { items: { cpu: { intervalMinutes: 10 } }, rules: { 'cpu-high': { threshold: 80 } } }, lastPropagatedAt: null, lastErrorCode: null }] }));
+    const { container } = wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
+    await screen.findByText('Cisco CPU', { selector: '.metrics-template-chip strong' });
+    const chip = container.querySelector('.metrics-template-chip')!;
+    expect(chip).toHaveTextContent('Incorporado');
+    expect(chip).toHaveTextContent('v4');
+    expect(chip).toHaveTextContent('v5 pronta a propagar');
+    expect(chip).toHaveTextContent('2 ajustes');
+    expect(chip).not.toHaveTextContent('disponível');
+    const unlink = within(chip as HTMLElement).getByRole('button', { name: 'Desligar modelo Cisco CPU' });
+    expect(unlink.parentElement!.querySelector('.metrics-tip-text')).toHaveTextContent('Desligar');
+    fireEvent.click(unlink);
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('Desligar modelo?')).toBeInTheDocument();
     expect(mockedFetch).not.toHaveBeenCalledWith(expect.stringContaining('/links/d1'), expect.objectContaining({ method: 'DELETE' }));
@@ -197,7 +229,7 @@ describe('Device Metrics tab', () => {
     mockedFetch.mockRejectedValue(new ApiRequestError('boom', 500, {}));
     wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
     expect(await screen.findByText('O pedido falhou. Tente novamente.')).toBeInTheDocument();
-    expect(screen.queryByRole('group', { name: 'Ligar modelo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Ligar modelo' })).not.toBeInTheDocument();
   });
 
   it('shows a history error inside the chart card', async () => {
@@ -208,5 +240,98 @@ describe('Device Metrics tab', () => {
     });
     wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate={false} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('O pedido falhou. Tente novamente.');
+  });
+  it('explains each item: status detail, last sample and alert rule; OID unsupported is never shown as no data', async () => {
+    const base = deviceMetrics();
+    const zero = { ...base.items[0], id: 'i4', key: 'drops', name: 'Descartes', unit: 'count', instances: [{ ...base.items[0].instances[0], value: 0 }] };
+    const timeout = { ...base.items[1], id: 'i5', key: 'mem', name: 'Memória', status: 'NO_DATA' as const, lastPolledAt: '2026-12-12T10:00:00.000Z', instances: [{ instance: '', label: null, adminUp: null, value: null, lastOutcome: 'TIMEOUT' as const, lastObservedAt: '2026-12-12T10:00:00.000Z', lastOkAt: '2026-12-12T09:50:00.000Z', status: 'ERROR' as const }] };
+    device(deviceMetrics({ items: [...base.items, zero, timeout] }));
+    wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate={false} />);
+    const row = async (name: string) => (await screen.findByText(name, { selector: 'td strong' })).closest('tr')!;
+    expect(await row('CPU')).toHaveTextContent(/Aviso · alerta aberto há/);
+    expect(await row('CPU')).toHaveTextContent('Aviso > 90%');
+    expect(await row('Descartes')).toHaveTextContent('OK · zero medido');
+    expect(await row('Descartes')).toHaveTextContent('—');
+    const fan = await row('Ventoinha');
+    expect(fan).toHaveTextContent('OID não suportado');
+    expect(fan).not.toHaveTextContent('Sem dados');
+    expect(fan).toHaveTextContent('Nunca');
+    expect(await row('Temperatura')).toHaveTextContent('Sem dados');
+    const mem = await row('Memória');
+    expect(mem).toHaveTextContent('Erro de recolha · Tempo esgotado');
+    expect(mem).toHaveTextContent(/Último OK/);
+    for (const header of ['Item', 'Última amostra', 'Regra de alerta']) expect(screen.getByRole('columnheader', { name: header })).toBeInTheDocument();
+  });
+
+  it('moves interval and enabled into an item Override form for operators', async () => {
+    device(deviceMetrics());
+    wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
+    const override = await screen.findByRole('button', { name: 'Ajustar CPU neste equipamento' });
+    expect(screen.queryByRole('combobox', { name: /Intervalo/ })).not.toBeInTheDocument();
+    fireEvent.click(override);
+    const form = screen.getByRole('form', { name: 'Ajustar CPU neste equipamento' });
+    fireEvent.change(within(form).getByRole('combobox'), { target: { value: '10' } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(mockedFetch).toHaveBeenCalledWith('/api/v1/metrics/devices/d1/items/cpu', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ intervalMinutes: 10 }) })));
+  });
+
+  it('says which templates share an item, lists the rest in a keyboard-reachable tooltip, names the interval owner, and shows nothing when not shared', async () => {
+    const base = deviceMetrics();
+    const sharers = [{ templateId: 'tpl-b', templateName: 'Cisco CPU', key: 'cpu' }, { templateId: 'tpl-c', templateName: 'Core LX', key: 'cpu.load' }];
+    device(deviceMetrics({ items: [{ ...base.items[0], sharedWith: [...sharers, { templateId: base.items[0].templateId!, templateName: 'own', key: 'cpu' }] }, { ...base.items[1], sharedWith: [] }] }));
+    wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate={false} />);
+    const cpu = (await screen.findByText('CPU', { selector: 'td strong' })).closest('tr')!;
+    expect(cpu).toHaveTextContent('Partilhado com Cisco CPU');
+    expect(cpu).toHaveTextContent('intervalo definido por Switch base');
+    const more = within(cpu).getByRole('button', { name: 'Partilhado com Cisco CPU, Core LX' });
+    expect(more).toHaveTextContent('+1');
+    expect(more.parentElement!.querySelector('.metrics-tip-text')!.textContent).toBe('Partilhado com Cisco CPU, Core LX');
+    const temp = screen.getByText('Temperatura', { selector: 'td strong' }).closest('tr')!;
+    expect(temp).not.toHaveTextContent(/Partilhado|definido por/);
+    expect(cpu).not.toHaveTextContent('own');
+  });
+
+  it('shows a FAILED link in an error style with the translated error code', async () => {
+    device(deviceMetrics({ links: [{ ...deviceMetrics().links[0], status: 'FAILED', lastErrorCode: 'METRIC_KEY_CONFLICT' }] }));
+    const { container } = wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate={false} />);
+    await screen.findByText('Switch base', { selector: '.metrics-template-chip strong' });
+    const chip = container.querySelector('.metrics-template-chip')!;
+    expect(chip).toHaveClass('is-failed');
+    expect(chip.querySelector('.metrics-link-error')!.textContent).not.toBe('');
+    expect(chip.querySelector('.metrics-link-error')).toHaveTextContent('Conflito de chaves com outro modelo ligado');
+    expect(chip.querySelector('.metrics-link-error')!.textContent).not.toMatch(/METRIC_KEY_CONFLICT|\{/);
+  });
+});
+
+describe('History chart', () => {
+  const chartHistory = { ...history, points: [
+    { t: '2026-12-11T12:00:00.000Z', value: 52.65, outcome: 'OK' as const },
+    { t: '2026-12-11T14:00:00.000Z', value: 94, outcome: 'OK' as const },
+    { t: '2026-12-11T16:00:00.000Z', value: null, outcome: 'TIMEOUT' as const },
+    { t: '2026-12-11T18:00:00.000Z', value: 40, outcome: 'OK' as const },
+  ], gaps: [{ from: '2026-12-11T20:00:00.000Z', to: '2026-12-11T21:00:00.000Z' }] } as MetricHistory;
+
+  it('rounds the value axis to 0/25/50/75/100', () => {
+    expect(niceTicks(0, 94)).toEqual([0, 25, 50, 75, 100]);
+    expect(niceTicks(0, 52.65)).toEqual([0, 20, 40, 60]);
+    const { container } = wrap(<MetricHistoryChart history={chartHistory} />);
+    const labels = [...container.querySelectorAll('svg text.metric-axis-label')].map((node) => node.textContent);
+    expect(labels).toEqual(expect.arrayContaining(['0%', '25%', '50%', '75%', '100%']));
+    expect(labels.some((label) => /105|52[,.]65/.test(label ?? ''))).toBe(false);
+  });
+
+  it('summarises peak, gaps and failed polls, and Show the numbers reveals every value in a table', () => {
+    wrap(<MetricHistoryChart history={chartHistory} />);
+    expect(screen.getByText(/Pico 94% às .* · sem dados .*–.* · 1 recolha falhada às/)).toBeInTheDocument();
+    const toggle = screen.getByRole('button', { name: 'Mostrar os números' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Ocultar os números' })).toHaveAttribute('aria-expanded', 'true');
+    const table = within(screen.getByRole('region', { name: 'Amostras de CPU' })).getByRole('table');
+    const rows = within(table).getAllByRole('row');
+    expect(rows).toHaveLength(1 + 4 + 1);
+    expect(table).toHaveTextContent(/52[,.]65%/);
+    expect(table).toHaveTextContent('Tempo esgotado');
+    expect(rows[5]).toHaveTextContent('Sem dados de');
   });
 });
