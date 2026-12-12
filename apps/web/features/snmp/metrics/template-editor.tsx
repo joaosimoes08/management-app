@@ -60,9 +60,10 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const dirty = draft !== null && !sameJson(draft, base);
   const isNew = !templateId;
   const readOnly = !canWrite || Boolean(template?.builtIn);
-  /** The version the draft was started from: saves send this as expectedVersion even if the template is refetched mid-edit. */
+  /** The version and revision the draft was started from: saves send these as expectedVersion / expectedRevision even if the template is refetched mid-edit. */
   const [draftVersion, setDraftVersion] = useState<number | null>(null);
-  const update = (patch: Partial<Draft>) => { if (draft === null) setDraftVersion(template?.currentVersion ?? null); setDraft({ ...current, ...patch }); };
+  const [draftRevision, setDraftRevision] = useState<number | null>(null);
+  const update = (patch: Partial<Draft>) => { if (draft === null) { setDraftVersion(template?.currentVersion ?? null); setDraftRevision(template?.revision ?? null); } setDraft({ ...current, ...patch }); };
   const updateDefinition = (patch: Partial<TemplateDefinition>) => update({ definition: { ...current.definition, ...patch } });
   const fieldErrors = useMemo(() => metricFieldErrors(saveError), [saveError]);
   const errorsFor = (list: 'items' | 'rules', index: number) => fieldErrors.filter((error) => { const at = parsePath(error.path); return at.list === list && at.index === index; });
@@ -73,7 +74,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
     mutationFn: async () => {
       const body = { name: current.name.trim(), description: current.description.trim() || undefined, changeNote: changeNote.trim() || undefined };
       if (isNew) return createMetricTemplate({ ...body, definition: current.definition });
-      return updateMetricTemplate(template!.id, { expectedVersion: draftVersion ?? template!.currentVersion, ...body, definition: sameJson(current.definition, base.definition) ? undefined : current.definition });
+      return updateMetricTemplate(template!.id, { expectedVersion: draftVersion ?? template!.currentVersion, expectedRevision: draftRevision ?? template!.revision, ...body, definition: sameJson(current.definition, base.definition) ? undefined : current.definition });
     },
     onSuccess: (saved) => {
       setSaveError(null);
@@ -81,7 +82,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
       if (isNew) { onOpen(saved.id); return; }
       const newVersion = saved.currentVersion > (template?.currentVersion ?? 0);
       queryClient.setQueryData(metricsKeys.template(saved.id), saved);
-      setDraft(null); setDraftVersion(null); setChangeNote(''); setEditItem(null); setEditRule(null);
+      setDraft(null); setDraftVersion(null); setDraftRevision(null); setChangeNote(''); setEditItem(null); setEditRule(null);
       setNotice(newVersion ? t('metrics.editor.savedVersion', undefined, { version: saved.currentVersion }) : t('metrics.editor.saved'));
       if (newVersion && canWrite && saved.links.some((link) => link.appliedVersion < saved.currentVersion)) setPropagating(saved.currentVersion);
     },
@@ -95,7 +96,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
 
   const discard = async () => {
     if (!dirty) return;
-    if (await confirm({ title: t('metrics.editor.discardTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.discard'), destructive: true })) { setDraft(null); setDraftVersion(null); setSaveError(null); setEditItem(null); setEditRule(null); }
+    if (await confirm({ title: t('metrics.editor.discardTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.discard'), destructive: true })) { setDraft(null); setDraftVersion(null); setDraftRevision(null); setSaveError(null); setEditItem(null); setEditRule(null); }
   };
   const back = async () => {
     if (dirty && !(await confirm({ title: t('metrics.editor.leaveTitle'), message: t('metrics.editor.discardMessage'), confirmLabel: t('metrics.editor.leave'), destructive: true }))) return;
@@ -105,7 +106,7 @@ export function TemplateEditor({ templateId, canWrite, canOperate, devices, onBa
   const keepEditing = () => setSaveError(null);
   const loadLatest = async () => {
     if (dirty && !(await confirm({ title: t('metrics.editor.conflict.loadTitle'), message: t('metrics.editor.conflict.loadMessage'), confirmLabel: t('metrics.editor.conflict.loadLatest'), destructive: true }))) return;
-    setSaveError(null); setDraft(null); setDraftVersion(null); setEditItem(null); setEditRule(null); await refetch(); setNotice(t('metrics.editor.reloaded'));
+    setSaveError(null); setDraft(null); setDraftVersion(null); setDraftRevision(null); setEditItem(null); setEditRule(null); await refetch(); setNotice(t('metrics.editor.reloaded'));
   };
   const askUnlink = async (deviceId: string, name: string) => {
     if (await confirm({ title: t('metrics.unlink.title'), message: t('metrics.unlink.message', undefined, { template: current.name, device: name }), confirmLabel: t('metrics.unlink.confirm'), destructive: true })) unlink.mutate(deviceId);

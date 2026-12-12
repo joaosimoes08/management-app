@@ -15,6 +15,8 @@ export class CreateMetricTemplateDto {
 export class UpdateMetricTemplateDto {
   /** The version the editor started from; a newer saved version answers 409 METRIC_TEMPLATE_VERSION_CONFLICT. */
   @IsInt() @Min(1) expectedVersion!: number;
+  /** The revision the editor started from (changes on every save, including name/description-only saves); stale answers 409 METRIC_TEMPLATE_VERSION_CONFLICT. */
+  @IsOptional() @IsInt() @Min(1) expectedRevision?: number;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(METRIC_LIMITS.nameMax) name?: string;
   @IsOptional() @IsString() @MaxLength(METRIC_LIMITS.descriptionMax) description?: string | null;
   @IsOptional() @IsObject() definition?: Record<string, unknown>;

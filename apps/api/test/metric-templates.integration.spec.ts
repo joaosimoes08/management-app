@@ -88,6 +88,22 @@ test('built-ins are read-only; a clone is editable and versioned with optimistic
     (error: any) => error.getResponse().code === 'METRIC_TEMPLATE_INVALID' && error.getResponse().details.fields.some((field: any) => field.path === 'items[0].oid' && field.code === 'OID_INVALID'));
 });
 
+test('two description-only saves from the same loaded state: the second answers 409 (revision changes on every save)', async () => {
+  const created = await service.create(admin, { name: 'IT metrics revision race', description: 'original', definition: { items: [{ key: 'rev.uptime', name: 'Uptime', oid: '1.3.6.1.2.1.1.3.0', valueType: 'GAUGE', unit: 's', intervalMinutes: 5 }], rules: [] } });
+  // Two tabs load the same state.
+  const [tabA, tabB] = await Promise.all([service.get(admin, created.id), service.get(admin, created.id)]);
+  assert.equal(tabA.revision, tabB.revision);
+  const savedA = await service.update(admin, created.id, { expectedVersion: tabA.currentVersion, expectedRevision: tabA.revision, description: 'saved in tab A' });
+  assert.equal(savedA.currentVersion, tabA.currentVersion, 'a description-only save makes no new version');
+  assert.equal(savedA.revision, tabA.revision + 1, 'but it bumps the revision');
+  await assert.rejects(() => service.update(admin, created.id, { expectedVersion: tabB.currentVersion, expectedRevision: tabB.revision, description: 'saved in tab B' }),
+    (error: any) => error.getStatus() === 409 && error.getResponse().code === 'METRIC_TEMPLATE_VERSION_CONFLICT' && error.getResponse().details.revision === savedA.revision);
+  assert.equal((await service.get(admin, created.id)).description, 'saved in tab A', 'tab B did not overwrite tab A');
+  // Clients that only send expectedVersion keep working.
+  const legacy = await service.update(admin, created.id, { expectedVersion: savedA.currentVersion, name: 'IT metrics revision race 2' });
+  assert.equal(legacy.revision, savedA.revision + 1);
+});
+
 test('a clone that reuses the keys of a linked template is refused on that device (key conflict)', async () => {
   const result = await service.link(admin, cloneId, [deviceA, deviceB]);
   assert.deepEqual(result.results.map((row) => [row.deviceId, row.status, row.code ?? null]), [[deviceA, 'FAILED', 'METRIC_KEY_CONFLICT'], [deviceB, 'LINKED', null]]);

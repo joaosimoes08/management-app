@@ -15,10 +15,10 @@ vi.mock('@/components/layout/app-shell', () => ({ PageToolbarPortal: ({ children
 const mockedFetch = vi.mocked(apiFetch);
 const wrap = (node: ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
 
-const summary = (patch: Partial<MetricTemplateSummary> = {}): MetricTemplateSummary => ({ id: 'tpl-1', name: 'Switch base', description: null, builtIn: false, builtInKey: null, currentVersion: 3, itemCount: 1, ruleCount: 1, linkedDevices: 0, outdatedDevices: 0, updatedAt: '2026-12-10T10:00:00.000Z', ...patch });
+const summary = (patch: Partial<MetricTemplateSummary> = {}): MetricTemplateSummary => ({ id: 'tpl-1', name: 'Switch base', description: null, builtIn: false, builtInKey: null, currentVersion: 3, revision: 5, itemCount: 1, ruleCount: 1, linkedDevices: 0, outdatedDevices: 0, updatedAt: '2026-12-10T10:00:00.000Z', ...patch });
 const builtIn = summary({ id: 'tpl-b', name: 'Cisco CPU', builtIn: true, builtInKey: 'cisco-cpu', linkedDevices: 2 });
 const template = (patch: Partial<MetricTemplate> = {}): MetricTemplate => ({
-  id: 'tpl-1', name: 'Switch base', description: null, builtIn: false, builtInKey: null, currentVersion: 3, updatedAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-01T10:00:00.000Z',
+  id: 'tpl-1', name: 'Switch base', description: null, builtIn: false, builtInKey: null, currentVersion: 3, revision: 5, updatedAt: '2026-12-10T10:00:00.000Z', createdAt: '2026-12-01T10:00:00.000Z',
   definition: {
     items: [{ key: 'cpu', name: 'CPU', oid: '1.3.6.1.4.1.9.9.109.1.1.1.1.8', valueType: 'GAUGE', unit: '%', intervalMinutes: 5, retentionDays: 7 }],
     rules: [{ key: 'cpu-high', name: 'CPU alto', itemKey: 'cpu', function: 'AVG', windowMinutes: 15, operator: 'GT', threshold: 90, severity: 'WARNING' }],
@@ -206,6 +206,26 @@ describe('Template editor', () => {
     fireEvent.click(screen.getByRole('button', { name: /Guardar v/ }));
     await screen.findByRole('alert');
     expect(JSON.parse(String(puts[0]?.body))).toMatchObject({ expectedVersion: 3, name: 'Switch base B' });
+  });
+
+  it('sends the revision the draft was loaded from as expectedRevision, so a description-only save in another tab is detected', async () => {
+    let current = template();
+    const puts: RequestInit[] = [];
+    mockedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/v1/metrics/templates/tpl-1' && init?.method === 'PUT') { puts.push(init); throw new ApiRequestError('conflict', 409, { code: 'METRIC_TEMPLATE_VERSION_CONFLICT', details: { currentVersion: 3, revision: 6 } }); }
+      if (url === '/api/v1/metrics/templates/tpl-1') return current;
+      return {};
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><TemplateEditor {...editorProps} canWrite canOperate /></QueryClientProvider>);
+    fireEvent.change(await screen.findByDisplayValue('Switch base'), { target: { value: 'Switch base B' } });
+    // Tab A saves only the description: same version (3), new revision (6); a refetch brings it in mid-edit.
+    current = template({ revision: 6, description: 'Saved in tab A' });
+    await client.refetchQueries();
+    await waitFor(() => expect(mockedFetch.mock.calls.filter(([url]) => url === '/api/v1/metrics/templates/tpl-1').length).toBeGreaterThan(1));
+    fireEvent.click(screen.getByRole('button', { name: /Guardar/ }));
+    expect(await screen.findByText(/Alguém guardou/)).toBeInTheDocument();
+    expect(JSON.parse(String(puts[0]?.body))).toMatchObject({ expectedVersion: 3, expectedRevision: 5, name: 'Switch base B' });
   });
 
   it('shows the not-found error when the template no longer exists', async () => {

@@ -2297,6 +2297,8 @@ model MetricTemplate {
   description    String?
   builtInKey     String?                 @unique
   currentVersion Int                     @default(1)
+  /// Concurrency token: increases on every save (name, description or definition); PUT expectedRevision is checked against it.
+  revision       Int                     @default(1)
   createdById    String?                 @db.Uuid
   updatedById    String?                 @db.Uuid
   versions       MetricTemplateVersion[]

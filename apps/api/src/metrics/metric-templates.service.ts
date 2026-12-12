@@ -155,7 +155,7 @@ export async function seedBuiltInTemplates(prisma: PrismaClient) {
       if (existing.versions[0] && sameDefinition(existing.versions[0].definition, builtIn.definition) && existing.description === builtIn.description) { result.push({ builtInKey: builtIn.builtInKey, action: 'UNCHANGED' }); return; }
       const version = existing.currentVersion + 1;
       await tx.metricTemplateVersion.create({ data: { templateId: existing.id, version, definition: json(builtIn.definition), changeNote: 'Built-in update' } });
-      await tx.metricTemplate.update({ where: { id: existing.id }, data: { currentVersion: version, description: builtIn.description } });
+      await tx.metricTemplate.update({ where: { id: existing.id }, data: { currentVersion: version, description: builtIn.description, revision: { increment: 1 } } });
       result.push({ builtInKey: builtIn.builtInKey, action: 'UPDATED' });
     });
   }
@@ -202,7 +202,7 @@ export class MetricTemplatesService implements OnModuleInit {
       const links = template.links.filter((link) => readable.has(link.deviceId));
       return {
         id: template.id, name: template.name, description: template.description, builtIn: template.builtInKey !== null, builtInKey: template.builtInKey,
-        currentVersion: template.currentVersion, itemCount: definition?.items.length ?? 0, ruleCount: definition?.rules.length ?? 0,
+        currentVersion: template.currentVersion, revision: template.revision, itemCount: definition?.items.length ?? 0, ruleCount: definition?.rules.length ?? 0,
         linkedDevices: links.length, outdatedDevices: links.filter((link) => link.appliedVersion !== template.currentVersion).length,
         updatedAt: template.updatedAt,
       };
@@ -231,7 +231,7 @@ export class MetricTemplatesService implements OnModuleInit {
     const readable = await this.access.readableDeviceIds(user, links.map((link) => link.deviceId));
     return {
       id: template.id, name: template.name, description: template.description, builtIn: template.builtInKey !== null, builtInKey: template.builtInKey,
-      currentVersion: template.currentVersion, definition, versions, createdAt: template.createdAt, updatedAt: template.updatedAt,
+      currentVersion: template.currentVersion, revision: template.revision, definition, versions, createdAt: template.createdAt, updatedAt: template.updatedAt,
       links: links.filter((link) => readable.has(link.deviceId)).map((link) => ({
         deviceId: link.deviceId, device: link.device, appliedVersion: link.appliedVersion, outdated: link.appliedVersion !== template.currentVersion,
         overrides: asOverrides(link.overrides), overrideCount: overriddenPaths(asOverrides(link.overrides)).length,
@@ -274,16 +274,17 @@ export class MetricTemplatesService implements OnModuleInit {
   async update(user: AuthenticatedUser, id: string, dto: UpdateMetricTemplateDto) {
     const template = await this.template(id);
     if (template.builtInKey) throw new ConflictException(err('METRIC_TEMPLATE_BUILT_IN_READ_ONLY', 'Os templates incluídos não podem ser alterados; cria uma cópia.'));
-    if (dto.expectedVersion !== template.currentVersion) throw new ConflictException(err('METRIC_TEMPLATE_VERSION_CONFLICT', 'O template foi alterado entretanto. Recarrega e volta a tentar.', { currentVersion: template.currentVersion }));
+    const stale = dto.expectedVersion !== template.currentVersion || (dto.expectedRevision !== undefined && dto.expectedRevision !== template.revision);
+    if (stale) throw new ConflictException(err('METRIC_TEMPLATE_VERSION_CONFLICT', 'O template foi alterado entretanto. Recarrega e volta a tentar.', { currentVersion: template.currentVersion, revision: template.revision }));
     if (dto.name !== undefined) await this.nameFree(dto.name, id);
     const current = await this.definitionOf(id, template.currentVersion);
     const definition = dto.definition === undefined ? null : this.checkDefinition(dto.definition);
     const newVersion = definition && !sameDefinition(definition, current) ? template.currentVersion + 1 : null;
     await this.prisma.$transaction(async (tx) => {
-      // Optimistic lock: only the version the editor saw can be replaced.
-      const updated = await tx.metricTemplate.updateMany({ where: { id, currentVersion: template.currentVersion }, data: {
+      // Optimistic lock: only the revision read above can be replaced; every save bumps it (also name/description-only saves).
+      const updated = await tx.metricTemplate.updateMany({ where: { id, currentVersion: template.currentVersion, revision: template.revision }, data: {
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}), ...(dto.description !== undefined ? { description: dto.description?.trim() || null } : {}),
-        ...(newVersion ? { currentVersion: newVersion } : {}), updatedById: user.id,
+        ...(newVersion ? { currentVersion: newVersion } : {}), revision: { increment: 1 }, updatedById: user.id,
       } });
       if (!updated.count) throw new ConflictException(err('METRIC_TEMPLATE_VERSION_CONFLICT', 'O template foi alterado entretanto. Recarrega e volta a tentar.'));
       if (newVersion) await tx.metricTemplateVersion.create({ data: { templateId: id, version: newVersion, definition: json(definition), changeNote: dto.changeNote ?? null, createdById: user.id } });

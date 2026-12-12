@@ -31,7 +31,7 @@ export class MetricsController {
   @Post('templates') @Roles('ADMIN') @ApiOperation({ summary: 'Create a template (version 1)' })
   create(@Body() dto: CreateMetricTemplateDto, @Req() req: Req) { return this.service.create(req.user, dto); }
 
-  @Put('templates/:id') @Roles('ADMIN') @ApiOperation({ summary: 'Save a template; a changed definition becomes a new version (409 on a stale expectedVersion)' })
+  @Put('templates/:id') @Roles('ADMIN') @ApiOperation({ summary: 'Save a template; a changed definition becomes a new version (409 on a stale expectedVersion or expectedRevision)' })
   update(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateMetricTemplateDto, @Req() req: Req) { return this.service.update(req.user, id, dto); }
 
   @Post('templates/:id/clone') @Roles('ADMIN') @ApiOperation({ summary: 'Copy a template (built-ins included) into a new editable template' })

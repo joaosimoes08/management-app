@@ -20,7 +20,7 @@ export interface MetricRuleDefinition { key: string; name: string; itemKey: stri
 export interface UnsupportedItem { key: string; name: string; oid: string; reason: 'TEXT_VALUE_NOT_SUPPORTED' | 'AGENT_METRIC_PHASE_2' }
 export interface TemplateDefinition { items: MetricItemDefinition[]; rules: MetricRuleDefinition[]; unsupportedItems?: UnsupportedItem[] }
 
-export interface MetricTemplateSummary { id: string; name: string; description: string | null; builtIn: boolean; builtInKey: string | null; currentVersion: number; itemCount: number; ruleCount: number; linkedDevices: number; outdatedDevices: number; updatedAt: string }
+export interface MetricTemplateSummary { id: string; name: string; description: string | null; builtIn: boolean; builtInKey: string | null; currentVersion: number; /** Concurrency token: changes on every save. */ revision: number; itemCount: number; ruleCount: number; linkedDevices: number; outdatedDevices: number; updatedAt: string }
 export interface MetricTemplateLink { deviceId: string; device: { id: string; name: string; type: string; managementIp: string | null; siteId: string | null }; appliedVersion: number; outdated: boolean; overrides: unknown; overrideCount: number; lastPropagatedAt: string | null; /** FAILED when the last propagation to this device failed (see lastErrorCode). */ status: 'OK' | 'FAILED'; lastErrorCode: string | null; linkedAt: string }
 export interface MetricTemplateVersionInfo { version: number; changeNote: string | null; createdById: string | null; createdAt: string }
 export interface MetricTemplate extends Omit<MetricTemplateSummary, 'itemCount' | 'ruleCount' | 'linkedDevices' | 'outdatedDevices'> { definition: TemplateDefinition; versions: MetricTemplateVersionInfo[]; createdAt: string; links: MetricTemplateLink[] }
@@ -68,7 +68,7 @@ export const listMetricTemplates = () => apiFetch<MetricTemplateSummary[]>(`${ba
 export const getMetricTemplate = (id: string) => apiFetch<MetricTemplate>(`${base}/templates/${id}`);
 export const getMetricTemplateVersion = (id: string, version: number) => apiFetch<MetricTemplateVersion>(`${base}/templates/${id}/versions/${version}`);
 export const createMetricTemplate = (body: { name: string; description?: string; definition: TemplateDefinition; changeNote?: string }) => apiFetch<MetricTemplate>(`${base}/templates`, json('POST', body));
-export const updateMetricTemplate = (id: string, body: { expectedVersion: number; name?: string; description?: string; definition?: TemplateDefinition; changeNote?: string }) => apiFetch<MetricTemplate>(`${base}/templates/${id}`, json('PUT', body));
+export const updateMetricTemplate = (id: string, body: { expectedVersion: number; expectedRevision?: number; name?: string; description?: string; definition?: TemplateDefinition; changeNote?: string }) => apiFetch<MetricTemplate>(`${base}/templates/${id}`, json('PUT', body));
 export const deleteMetricTemplate = (id: string) => apiFetch<{ success: boolean }>(`${base}/templates/${id}`, { method: 'DELETE' });
 export const cloneMetricTemplate = (id: string, name: string) => apiFetch<MetricTemplate>(`${base}/templates/${id}/clone`, json('POST', { name }));
 export const previewMetricPropagation = (id: string) => apiFetch<PropagationPreview>(`${base}/templates/${id}/propagation-preview`);
