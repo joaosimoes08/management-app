@@ -7,7 +7,7 @@ const buildings = [{ id: 'b1', name: '5Piso' }] as unknown as BuildingWithRooms[
 const rooms = [{ id: 'r1', name: 'Shelter A', buildingId: 'b1' }] as unknown as RoomWithBuilding[];
 
 function renderControls(overrides: Partial<Parameters<typeof LocationControls>[0]> = {}) {
-  const props = { buildings, rooms, buildingId: 'b1', roomId: 'r1', chooseBuilding: vi.fn(), chooseRoom: vi.fn(), canCreateBuilding: false, canCreateRoom: false, canUpdateBuilding: true, canUpdateRoom: true, canEditLocations: true, onEditBuilding: vi.fn(), onEditRoom: vi.fn(), busy: false, ...overrides };
+  const props = { buildings, rooms, buildingId: 'b1', roomId: 'r1', chooseBuilding: vi.fn(), chooseRoom: vi.fn(), canCreateBuilding: false, canCreateRoom: false, canUpdateBuilding: true, canUpdateRoom: true, canUpdateSomeBuilding: true, canUpdateSomeRoom: true, onEditBuilding: vi.fn(), onEditRoom: vi.fn(), busy: false, ...overrides };
   render(<LocationControls {...props} />);
   return props;
 }
@@ -35,22 +35,36 @@ describe('LocationControls', () => {
     expect(order).toEqual(['Edifício', 'Editar edifício: 5Piso', 'Sala', 'Editar sala: Shelter A']);
   });
 
-  it('shows the edit buttons disabled, with the reason, when nothing is selected', () => {
+  it('shows the edit buttons disabled when nothing is selected: the action stays the name, the reason is the description', () => {
     const props = renderControls({ buildingId: '', roomId: '', canUpdateBuilding: false, canUpdateRoom: false });
-    const editBuilding = screen.getByRole('button', { name: 'Seleciona um edifício para o editar' });
-    const editRoom = screen.getByRole('button', { name: 'Seleciona uma sala para a editar' });
+    const editBuilding = screen.getByRole('button', { name: 'Editar edifício' });
+    const editRoom = screen.getByRole('button', { name: 'Editar sala' });
     expect(editBuilding).toHaveAttribute('aria-disabled', 'true');
+    expect(editBuilding).toHaveAccessibleDescription('Seleciona um edifício para o editar');
     expect(editBuilding).toHaveAttribute('title', 'Seleciona um edifício para o editar');
     expect(editRoom).toHaveAttribute('aria-disabled', 'true');
+    expect(editRoom).toHaveAccessibleDescription('Seleciona uma sala para a editar');
     fireEvent.click(editBuilding);
     fireEvent.click(editRoom);
     expect(props.onEditBuilding).not.toHaveBeenCalled();
     expect(props.onEditRoom).not.toHaveBeenCalled();
   });
 
-  it('hides the edit buttons from roles that cannot edit locations', () => {
-    renderControls({ buildingId: '', roomId: '', canUpdateBuilding: false, canUpdateRoom: false, canEditLocations: false });
+  it('hides the edit buttons from users who cannot update any building or room', () => {
+    renderControls({ buildingId: '', roomId: '', canUpdateBuilding: false, canUpdateRoom: false, canUpdateSomeBuilding: false, canUpdateSomeRoom: false });
     expect(screen.queryAllByRole('button')).toHaveLength(0);
     expect(document.querySelector('.has-edit')).toBeNull();
+  });
+
+  it('hides the edit button for a selected building or room the user cannot update, even if they can update others', () => {
+    renderControls({ canUpdateBuilding: false, canUpdateRoom: false, canUpdateSomeBuilding: true, canUpdateSomeRoom: true });
+    expect(screen.queryAllByRole('button')).toHaveLength(0);
+    expect(document.querySelector('.has-edit')).toBeNull();
+  });
+
+  it('keeps the select tooltip as its label, not the selected name', () => {
+    renderControls();
+    expect(screen.getByRole('combobox', { name: 'Edifício' })).toHaveAttribute('title', 'Edifício');
+    expect(screen.getByRole('combobox', { name: 'Sala' })).toHaveAttribute('title', 'Sala');
   });
 });

@@ -3929,12 +3929,13 @@ small.alert-next-step::before { content:'→ '; }
 .route-error .auth-card { margin:40px auto; }
 
 /* Infrastructure utility bar: each edit button is joined to the building / room select it edits (one bordered
-   control), so the pencil reads as "edit this one". Theme tokens only; aria-disabled when nothing is selected. */
+   control, both 38px tall), so the pencil reads as "edit this one". Theme tokens only; fallbacks are the default
+   light values (defaultLightReference in lib/theme/themes.ts). aria-disabled when nothing is selected. */
 .app-shell .context-toolbar-navigation .infra-context-bar .location-control-group.has-edit { column-gap:0; }
-.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group.has-edit select { border-right-width:0; border-top-right-radius:0; border-bottom-right-radius:0; }
-.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button { position:relative; box-sizing:border-box; width:34px; min-width:34px; height:35px; min-height:35px; margin-left:0; color:var(--t-text-3,#536784); border:1px solid var(--t-line,#dce4ef); border-radius:0 8px 8px 0; background:var(--t-panel-2,#f7f9fc); }
-.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button:not([aria-disabled="true"]):hover { color:var(--t-text,#20334f); background:var(--t-panel-3,#eef2f7); }
-.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button[aria-disabled="true"] { color:var(--t-text-4,#9aa6b8); cursor:not-allowed; opacity:.6; }
+.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group.has-edit select { height:38px; min-height:38px; border-right-width:0; border-top-right-radius:0; border-bottom-right-radius:0; }
+.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button { position:relative; box-sizing:border-box; width:36px; min-width:36px; height:38px; min-height:38px; margin-left:0; color:var(--t-text-3,#57667c); border:1px solid var(--t-line,#dce4ef); border-radius:0 8px 8px 0; background:var(--t-panel-2,#faf9f9); }
+.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button:not([aria-disabled="true"]):hover { color:var(--t-text,#17243a); background:var(--t-panel-3,#edf2f8); }
+.app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button[aria-disabled="true"] { cursor:not-allowed; opacity:.5; }
 .app-shell .context-toolbar-navigation .infra-context-bar .location-control-group select:focus-visible,
 .app-shell .context-toolbar-navigation .infra-context-bar .location-control-group .location-edit-button:focus-visible { position:relative; z-index:1; outline:2px solid var(--t-focus,#4f66c5); outline-offset:1px; }
 .app-shell .context-toolbar[data-compact] .context-toolbar-navigation .infra-context-bar .location-control-group.has-edit select { width:100%; max-width:none; }
