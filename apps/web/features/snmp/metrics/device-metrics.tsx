@@ -2,13 +2,14 @@
 
 import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, AlertTriangle, BarChart3, Check, CircleSlash, Link2, Pencil, RotateCcw, Unlink, X } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, Check, CircleSlash, Link2, Pencil, RefreshCw, RotateCcw, Unlink, X } from 'lucide-react';
+import { PageToolbarPortal } from '@/components/layout/app-shell';
 import { Modal } from '@/components/ui/modal';
 import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useUiText, type UiText } from '@/components/ui/use-ui-text';
 import { formatDateTime, formatNumber } from '@/lib/format/date';
 import {
-  getDeviceMetrics, getMetricHistory, linkMetricTemplate, listMetricTemplates, METRIC_INTERVALS, METRIC_SEVERITIES, metricsKeys, patchItemOverride, patchRuleOverride, unlinkMetricTemplate,
+  getDeviceMetrics, getMetricHistory, linkMetricTemplate, listMetricTemplates, METRIC_INTERVALS, METRIC_LIMITS, METRIC_SEVERITIES, metricsKeys, patchItemOverride, patchRuleOverride, unlinkMetricTemplate,
   type DeviceMetricItem, type DeviceMetricLink, type DeviceMetricRule, type DeviceMetrics, type ItemOverridePatch, type MetricTemplateSummary, type RuleOverrideField, type RuleOverridePatch,
 } from './metrics-api';
 import { fieldErrorText, formatInterval, formatMetricValue, metricErrorCode, metricErrorMessage, metricFieldErrors, OPERATOR_SYMBOL, SeverityBadge, StateBadge } from './metrics-shared';
@@ -81,7 +82,7 @@ export function alertRuleText(t: UiText, item: DeviceMetricItem, rules: DeviceMe
   const watching = rules.filter((rule) => rule.itemKey === item.key);
   if (!watching.length) return '—';
   const rule = watching.find((entry) => entry.enabled) ?? watching[0];
-  const more = watching.length > 1 ? ` · ${t('metrics.chart.moreGaps', undefined, { count: watching.length - 1 })}` : '';
+  const more = watching.length > 1 ? ` · ${t('metrics.device.moreRules', undefined, { count: watching.length - 1 })}` : '';
   if (!rule.enabled) return `${t('metrics.off')}${more}`;
   const condition = rule.operator && rule.threshold != null ? `${OPERATOR_SYMBOL[rule.operator]} ${formatMetricValue(rule.threshold, item.unit)}` : rule.noDataMinutes ? t('metrics.editor.noDataAfter', undefined, { duration: formatInterval(rule.noDataMinutes) }) : '—';
   return `${t(`metrics.severity.${rule.severity}`)} ${condition}${more}`;
@@ -92,8 +93,8 @@ export function DeviceMetricsPanel({ deviceId, deviceName, canOperate }: { devic
   const t = useUiText();
   const queryClient = useQueryClient();
   const { confirm, confirmDialog } = useConfirm();
-  const { data: metrics, isLoading, isError, error } = useQuery({ queryKey: metricsKeys.device(deviceId), queryFn: () => getDeviceMetrics(deviceId), retry: false, refetchInterval: 60_000 });
-  const { data: templates } = useQuery({ queryKey: metricsKeys.templates, queryFn: listMetricTemplates, enabled: canOperate });
+  const { data: metrics, isLoading, isError, error, refetch: refetchMetrics, isFetching: metricsFetching } = useQuery({ queryKey: metricsKeys.device(deviceId), queryFn: () => getDeviceMetrics(deviceId), retry: false, refetchInterval: 60_000 });
+  const { data: templates, isLoading: templatesLoading, isError: templatesFailed, refetch: refetchTemplates, isFetching: templatesFetching } = useQuery({ queryKey: metricsKeys.templates, queryFn: listMetricTemplates, enabled: canOperate });
   const [linkOpen, setLinkOpen] = useState(false);
   const [editItem, setEditItem] = useState<string | null>(null);
   const [chartItem, setChartItem] = useState<string | null>(null);
@@ -125,7 +126,7 @@ export function DeviceMetricsPanel({ deviceId, deviceName, canOperate }: { devic
 
   const linkedIds = new Set(metrics?.links.map((entry) => entry.templateId));
   const available = (templates ?? []).filter((template) => !linkedIds.has(template.id));
-  const linkReason = !metrics ? undefined : !metrics.eligible ? t('metrics.device.notEligible') : !metrics.snmpConfigured ? t('metrics.device.snmpNotConfigured') : !available.length ? t('metrics.device.allLinked') : undefined;
+  const linkReason = !metrics ? undefined : !metrics.eligible ? t('metrics.device.notEligible') : !metrics.snmpConfigured ? t('metrics.device.snmpNotConfigured') : templatesLoading ? t('metrics.device.templatesLoading') : templatesFailed && !templates ? t('metrics.device.templatesFailed') : !available.length ? t('metrics.device.allLinked') : undefined;
   const pickRange = (value: Range, hours: number) => { setRange(value); if (value !== 'custom') setSpan(rangeWindow(hours)); };
   const applyCustom = (event: FormEvent) => { event.preventDefault(); const from = new Date(custom.from), to = new Date(custom.to); if (!Number.isNaN(from.getTime()) && !Number.isNaN(to.getTime()) && from < to) setSpan({ from: from.toISOString(), to: to.toISOString() }); };
   const askUnlink = async (templateId: string, name: string) => {
@@ -148,7 +149,11 @@ export function DeviceMetricsPanel({ deviceId, deviceName, canOperate }: { devic
   const errored = instances.filter(({ entry }) => entry.status === 'ERROR' || entry.status === 'UNSUPPORTED');
   const fieldErrors = metricFieldErrors(actionError);
 
-  return <section className="metrics-panel metrics-device" aria-label={t('metrics.device.title')}>
+  return <><PageToolbarPortal>
+    <button type="button" className="topbar-action secondary-button snmp-action-button" disabled={metricsFetching} aria-describedby={metricsFetching ? 'metrics-refresh-reason' : undefined} onClick={() => { void refetchMetrics(); if (canOperate) void refetchTemplates(); }}><RefreshCw size={14} aria-hidden="true" className={metricsFetching ? 'spin' : ''} /> {t('metrics.action.refresh')}</button>
+    {metricsFetching && <span id="metrics-refresh-reason" className="metrics-sr-only" role="status">{t('metrics.device.refreshing')}</span>}
+  </PageToolbarPortal>
+  <section className="metrics-panel metrics-device" aria-label={t('metrics.device.title')}>
     {!metrics.snmpConfigured && <p className="ipam-scope-note" role="note">{t('metrics.device.snmpNotConfiguredNote')}</p>}
     {!canOperate && <p className="ipam-scope-note" role="note">{t('metrics.device.readOnlyNote')}</p>}
     {notice && <div className="ipam-alert" role="status"><Check size={15} />{notice}</div>}
@@ -159,6 +164,9 @@ export function DeviceMetricsPanel({ deviceId, deviceName, canOperate }: { devic
         <div><h2>{t('metrics.device.linkedTemplates')}</h2><p className="panel-description">{t('metrics.device.linkedSubtitle')}</p></div>
         {canOperate && <Tip text={linkReason}><button type="button" className="primary-button metrics-primary metrics-link-button" aria-disabled={linkReason || link.isPending ? 'true' : undefined} aria-describedby={linkReason ? 'metrics-link-reason' : undefined} onClick={() => { if (!linkReason && !link.isPending) setLinkOpen(true); }}><Link2 size={14} aria-hidden="true" /> {t('metrics.device.linkTemplate')}</button></Tip>}
         {canOperate && linkReason && <span id="metrics-link-reason" className="metrics-sr-only">{linkReason}</span>}
+        {canOperate && metrics.eligible && metrics.snmpConfigured && (templatesLoading || (templatesFailed && !templates)) && <p className={`metrics-link-state${templatesFailed ? ' is-error' : ''}`} role={templatesFailed ? 'alert' : 'status'}>
+          {templatesFailed ? <><AlertTriangle size={13} aria-hidden="true" /> {t('metrics.device.templatesFailed')} <button type="button" className="secondary-button" disabled={templatesFetching} onClick={() => void refetchTemplates()}><RefreshCw size={12} aria-hidden="true" className={templatesFetching ? 'spin' : ''} /> {t('metrics.action.retry')}</button></> : t('metrics.device.templatesLoading')}
+        </p>}
       </div>
       {!metrics.links.length ? <p className="panel-description">{canOperate ? t('metrics.device.noLinksOperator') : t('metrics.device.noLinks')}</p>
         : <ul className="metrics-chip-list">{metrics.links.map((entry) => <TemplateChip key={entry.templateId} t={t} entry={entry} canOperate={canOperate} unlink={() => void askUnlink(entry.templateId, entry.templateName)} />)}</ul>}
@@ -198,7 +206,7 @@ export function DeviceMetricsPanel({ deviceId, deviceName, canOperate }: { devic
     </table></div>}
     {linkOpen && <LinkTemplateDialog t={t} templates={available} busy={link.isPending} close={() => setLinkOpen(false)} submit={(templateId) => link.mutate(templateId)} />}
     {confirmDialog}
-  </section>;
+  </section></>;
 }
 
 /** A visible tooltip on hover and keyboard focus; the wrapped control keeps its own accessible name. */
@@ -278,7 +286,7 @@ export function itemSharers(item: DeviceMetricItem) {
 function SharedWith({ t, sharers }: { t: UiText; sharers: Array<{ templateName: string }> }) {
   const all = t('metrics.device.sharedWith', undefined, { name: sharers.map((entry) => entry.templateName).join(', ') });
   return <small className="metrics-shared-from">{t('metrics.device.sharedWith', undefined, { name: sharers[0].templateName })}
-    {sharers.length > 1 && <> <Tip text={all}><button type="button" className="metrics-more-chip" aria-label={all}>{t('metrics.chart.moreGaps', undefined, { count: sharers.length - 1 })}</button></Tip></>}
+    {sharers.length > 1 && <> <Tip text={all}><button type="button" className="metrics-more-chip" aria-label={all}>{t('metrics.device.sharedWithMore', undefined, { count: sharers.length - 1 })}</button></Tip></>}
   </small>;
 }
 
@@ -357,8 +365,8 @@ function RuleOverrideForm({ t, rule, unit, busy, cancel, save }: { t: UiText; ru
       {rule.operator && <label><span>{t('metrics.field.threshold')} ({OPERATOR_SYMBOL[rule.operator]}{unit ? ` ${unit}` : ''}) {mark('threshold')}</span><input type="number" step="any" value={form.threshold ?? ''} onChange={(event) => setForm({ ...form, threshold: num(event.target.value) })} /></label>}
       {rule.recoveryOperator && <label><span>{t('metrics.field.recoveryThreshold')} {mark('recoveryThreshold')}</span><input type="number" step="any" value={form.recoveryThreshold ?? ''} onChange={(event) => setForm({ ...form, recoveryThreshold: num(event.target.value) })} /></label>}
       <label><span>{t('metrics.field.severity')} {mark('severity')}</span><select value={form.severity} onChange={(event) => setForm({ ...form, severity: event.target.value as typeof form.severity })}>{METRIC_SEVERITIES.map((value) => <option key={value} value={value}>{t(`metrics.severity.${value}`)}</option>)}</select></label>
-      {rule.function !== 'LAST' && <label><span>{t('metrics.field.window')} {mark('windowMinutes')}</span><input type="number" min={1} max={1440} value={form.windowMinutes} onChange={(event) => setForm({ ...form, windowMinutes: Number(event.target.value) })} /></label>}
-      <label><span>{t('metrics.field.noData')} {mark('noDataMinutes')}</span><input type="number" min={5} max={10080} value={form.noDataMinutes ?? ''} placeholder={t('metrics.field.off')} onChange={(event) => setForm({ ...form, noDataMinutes: num(event.target.value) })} /></label>
+      {rule.function !== 'LAST' && <label><span>{t('metrics.field.window')} {mark('windowMinutes')}</span><input type="number" min={1} max={METRIC_LIMITS.windowMinutesMax} value={form.windowMinutes} onChange={(event) => setForm({ ...form, windowMinutes: Number(event.target.value) })} /></label>}
+      <label><span>{t('metrics.field.noData')} {mark('noDataMinutes')}</span><input type="number" min={METRIC_LIMITS.noDataMin} max={METRIC_LIMITS.noDataMax} value={form.noDataMinutes ?? ''} placeholder={t('metrics.field.off')} onChange={(event) => setForm({ ...form, noDataMinutes: num(event.target.value) })} /></label>
       <label className="metrics-check"><input type="checkbox" checked={form.enabled} onChange={(event) => setForm({ ...form, enabled: event.target.checked })} /><span>{t('metrics.field.enabled')} {mark('enabled')}</span></label>
     </div>
     <div className="modal-actions"><button type="button" className="secondary-button" onClick={cancel}>{t('metrics.action.cancel')}</button><button type="submit" className="primary-button metrics-primary" disabled={busy}><Check size={14} /> {t('metrics.device.saveOverride')}</button></div>

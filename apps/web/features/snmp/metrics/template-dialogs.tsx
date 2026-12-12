@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Copy, Link2, Search, X } from 'lucide-react';
 import { Modal } from '@/components/ui/modal';
@@ -24,7 +24,8 @@ export function CloneDialog({ t, template, close, onCloned }: { t: UiText; templ
 }
 
 /** Link a template to one or more devices of the site. Devices already linked are shown and cannot be picked twice. */
-export function ApplyDialog({ t, templateId, templateName, devices, linkedIds = [], close, onDone }: { t: UiText; templateId: string; templateName: string; devices: DevicePickerOption[]; linkedIds?: string[]; close: () => void; onDone: () => void }) {
+export function ApplyDialog({ t, templateId, templateName, devices, linkedIds = [], linkedState = 'ready', retryLinked, close, onDone }: { t: UiText; templateId: string; templateName: string; devices: DevicePickerOption[]; linkedIds?: string[]; /** Whether linkedIds is known yet: devices stay unpickable until it is. */ linkedState?: 'ready' | 'loading' | 'error'; retryLinked?: () => void; close: () => void; onDone: () => void }) {
+  const ids = useId();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [result, setResult] = useState<LinkResult | null>(null);
@@ -42,9 +43,11 @@ export function ApplyDialog({ t, templateId, templateName, devices, linkedIds = 
       </> : <>
         <p className="panel-description">{t('metrics.apply.description')}</p>
         <label className="metrics-search"><span className="metrics-sr-only">{t('metrics.apply.search')}</span><Search size={14} aria-hidden="true" /><input type="search" placeholder={t('metrics.apply.search')} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-        {!devices.length ? <div className="empty-context"><strong>{t('metrics.apply.noDevices')}</strong></div> : <fieldset className="metrics-device-list"><legend className="metrics-sr-only">{t('metrics.apply.devices')}</legend>{shown.map((device) => <label key={device.id} className={linked.has(device.id) ? 'is-linked' : ''}><input type="checkbox" disabled={linked.has(device.id)} checked={linked.has(device.id) || selected.includes(device.id)} onChange={() => toggle(device.id)} /><span><strong>{device.name}</strong><small>{[device.type, device.managementIp].filter(Boolean).join(' · ')}{linked.has(device.id) ? ` · ${t('metrics.apply.alreadyLinked')}` : ''}</small></span></label>)}{!shown.length && <p className="panel-description">{t('metrics.apply.noMatch')}</p>}</fieldset>}
+        {linkedState !== 'ready' && <p id={`${ids}-state`} className={`metrics-link-state${linkedState === 'error' ? ' is-error' : ''}`} role={linkedState === 'error' ? 'alert' : 'status'}>{linkedState === 'error' ? <>{t('metrics.apply.linkedFailed')} {retryLinked && <button type="button" className="secondary-button" onClick={retryLinked}>{t('metrics.action.retry')}</button>}</> : t('metrics.apply.linkedLoading')}</p>}
+        {!devices.length ? <div className="empty-context"><strong>{t('metrics.apply.noDevices')}</strong></div> : <fieldset className="metrics-device-list"><legend className="metrics-sr-only">{t('metrics.apply.devices')}</legend>{shown.map((device) => <label key={device.id} className={linked.has(device.id) ? 'is-linked' : ''}><input type="checkbox" disabled={linked.has(device.id) || linkedState !== 'ready'} checked={linked.has(device.id) || selected.includes(device.id)} aria-describedby={linked.has(device.id) ? `${ids}-linked-${device.id}` : linkedState !== 'ready' ? `${ids}-state` : undefined} onChange={() => toggle(device.id)} /><span><strong>{device.name}</strong><small>{[device.type, device.managementIp].filter(Boolean).join(' · ')}</small></span>{linked.has(device.id) && <span id={`${ids}-linked-${device.id}`} className="metrics-linked-badge"><StateBadge variant="inherited">{t('metrics.apply.alreadyLinked')}</StateBadge></span>}</label>)}{!shown.length && <p className="panel-description">{t('metrics.apply.noMatch')}</p>}</fieldset>}
         {link.isError && <div className="ipam-alert error" role="alert"><X size={15} />{metricErrorMessage(t, link.error)}</div>}
-        <div className="modal-actions"><button type="button" className="secondary-button" onClick={close}>{t('metrics.action.cancel')}</button><button type="button" className="primary-button metrics-primary" disabled={!selected.length || link.isPending} title={!selected.length ? t('metrics.apply.pickFirst') : undefined} onClick={() => link.mutate()}><Link2 size={14} /> {t('metrics.apply.submit', undefined, { count: selected.length })}</button></div>
+        {!selected.length && <p id={`${ids}-pick`} className="metrics-field-hint">{t('metrics.apply.pickFirst')}</p>}
+        <div className="modal-actions"><button type="button" className="secondary-button" onClick={close}>{t('metrics.action.cancel')}</button><button type="button" className="primary-button metrics-primary" disabled={!selected.length || link.isPending} aria-describedby={!selected.length ? `${ids}-pick` : undefined} onClick={() => link.mutate()}><Link2 size={14} /> {t('metrics.apply.submit', undefined, { count: selected.length })}</button></div>
       </>}
     </div>
   </Modal>;

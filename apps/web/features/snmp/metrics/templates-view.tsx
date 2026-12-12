@@ -8,7 +8,7 @@ import { useConfirm } from '@/components/ui/confirm-dialog';
 import { useUiText } from '@/components/ui/use-ui-text';
 import { formatDateTime } from '@/lib/format/date';
 import type { DevicePickerOption } from '../health/device-picker';
-import { deleteMetricTemplate, listMetricTemplates, metricsKeys, type MetricTemplateSummary } from './metrics-api';
+import { deleteMetricTemplate, getMetricTemplate, listMetricTemplates, metricsKeys, type MetricTemplateSummary } from './metrics-api';
 import { metricErrorMessage, StateBadge } from './metrics-shared';
 import { TemplateEditor } from './template-editor';
 import { ApplyDialog, CloneDialog } from './template-dialogs';
@@ -39,6 +39,9 @@ export function MetricTemplatesView({ canWrite, canOperate, devices, openDevice 
   const [error, setError] = useState('');
   const { confirm, confirmDialog } = useConfirm();
   const { data: templates, isLoading, isError, error: loadError, isFetching, refetch } = useQuery({ queryKey: metricsKeys.templates, queryFn: listMetricTemplates });
+  /** The apply dialog needs the template's current links so already-linked devices show as such (the list only has counts). */
+  const needsLinks = Boolean(applying && applying.linkedDevices > 0);
+  const applyingDetail = useQuery({ queryKey: metricsKeys.template(applying?.id ?? 'none'), queryFn: () => getMetricTemplate(applying!.id), enabled: needsLinks });
   const remove = useMutation({
     mutationFn: (template: MetricTemplateSummary) => deleteMetricTemplate(template.id),
     onSuccess: (_, template) => { setError(''); setNotice(t('metrics.templates.deleted', undefined, { name: template.name })); void queryClient.invalidateQueries({ queryKey: metricsKeys.templates }); },
@@ -91,13 +94,14 @@ export function MetricTemplatesView({ canWrite, canOperate, devices, openDevice 
               <button type="button" className="secondary-button" onClick={() => setEditing({ id: template.id })} aria-label={t(canWrite && !template.builtIn ? 'metrics.templates.editNamed' : 'metrics.templates.viewNamed', undefined, { name: template.name })}>{canWrite && !template.builtIn ? <><Pencil size={13} /> {t('metrics.action.edit')}</> : <><Eye size={13} /> {t('metrics.action.view')}</>}</button>
               {canWrite && <button type="button" className="secondary-button" onClick={() => setCloning(template)} aria-label={t('metrics.templates.cloneNamed', undefined, { name: template.name })}><Copy size={13} /> {t('metrics.action.clone')}</button>}
               {canOperate && <button type="button" className="secondary-button" onClick={() => setApplying(template)} aria-label={t('metrics.templates.applyNamed', undefined, { name: template.name })}><Link2 size={13} /> {t('metrics.action.apply')}</button>}
-              {canWrite && !template.builtIn && <button type="button" className="secondary-button danger" disabled={template.linkedDevices > 0 || remove.isPending} title={template.linkedDevices > 0 ? t('metrics.templates.deleteBlocked') : undefined} aria-label={t('metrics.templates.deleteNamed', undefined, { name: template.name })} onClick={() => void askDelete(template)}><Trash2 size={13} /></button>}
+              {canWrite && !template.builtIn && <button type="button" className="secondary-button danger" disabled={template.linkedDevices > 0 || remove.isPending} aria-describedby={template.linkedDevices > 0 ? `metrics-delete-reason-${template.id}` : undefined} aria-label={t('metrics.templates.deleteNamed', undefined, { name: template.name })} onClick={() => void askDelete(template)}><Trash2 size={13} aria-hidden="true" /></button>}
+              {canWrite && !template.builtIn && template.linkedDevices > 0 && <span id={`metrics-delete-reason-${template.id}`} className="metrics-sr-only">{t('metrics.templates.deleteBlocked')}</span>}
             </span></td>
           </tr>)}</tbody>
         </table></div>}
     </section>
     {cloning && <CloneDialog t={t} template={cloning} close={() => setCloning(null)} onCloned={(id) => { setCloning(null); void queryClient.invalidateQueries({ queryKey: metricsKeys.templates }); setEditing({ id }); }} />}
-    {applying && <ApplyDialog t={t} templateId={applying.id} templateName={applying.name} devices={devices} close={() => setApplying(null)} onDone={() => void queryClient.invalidateQueries({ queryKey: metricsKeys.templates })} />}
+    {applying && <ApplyDialog t={t} templateId={applying.id} templateName={applying.name} devices={devices} linkedIds={needsLinks ? applyingDetail.data?.links.map((link) => link.deviceId) : []} linkedState={!needsLinks || applyingDetail.data ? 'ready' : applyingDetail.isError ? 'error' : 'loading'} retryLinked={() => void applyingDetail.refetch()} close={() => setApplying(null)} onDone={() => void queryClient.invalidateQueries({ queryKey: metricsKeys.templates })} />}
     {confirmDialog}
   </>;
 }

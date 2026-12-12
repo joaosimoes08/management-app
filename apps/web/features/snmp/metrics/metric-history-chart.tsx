@@ -101,14 +101,17 @@ export function MetricHistoryChart({ history }: { history: MetricHistory }) {
       <span><i className="metric-legend-error" /> {t('metrics.chart.error')}</span>
       <small>{t(`metrics.chart.resolution.${history.resolution}`)}{history.resolution !== 'RAW' ? ` · ${t('metrics.chart.noErrorMarkers')}` : ''}{history.truncated ? ` · ${t('metrics.chart.truncated')}` : ''}</small>
     </figcaption>
-    {showNumbers && <div id={tableId} className="metric-numbers" role="region" aria-label={t('metrics.chart.table.caption', undefined, { name: history.name })} tabIndex={0}>
-      <table className="ip-table metric-numbers-table">
+    <div id={tableId} className="metric-numbers" role="region" aria-label={t('metrics.chart.table.caption', undefined, { name: history.name })} tabIndex={showNumbers ? 0 : -1} hidden={!showNumbers}>
+      {showNumbers && thresholds.length > 0 && <dl className="metric-numbers-thresholds" aria-label={t('metrics.chart.table.thresholds')}>
+        {thresholds.map((line) => <div key={line.key}><dt>{line.name}</dt><dd>{line.recovery ? t('metrics.chart.recovery') : t('metrics.chart.threshold')} <span className="mono">{line.label}</span></dd></div>)}
+      </dl>}
+      {showNumbers && <table className="ip-table metric-numbers-table">
         <caption className="metrics-sr-only">{t('metrics.chart.table.caption', undefined, { name: history.name })}</caption>
         <thead><tr><th scope="col">{t('metrics.chart.table.time')}</th><th scope="col">{t('metrics.chart.value')}</th>{band.length > 0 && <><th scope="col">{t('metrics.chart.table.min')}</th><th scope="col">{t('metrics.chart.table.max')}</th></>}<th scope="col">{t('metrics.chart.table.result')}</th></tr></thead>
         <tbody>{numberRows.map((row) => row.gap
           ? <tr key={`gap-${row.time}`} className="metric-numbers-gap"><th scope="row" className="mono">{formatDateTime(row.time, rowTime)}</th><td colSpan={band.length > 0 ? 4 : 2}>{t('metrics.chart.gap', undefined, { from: formatDateTime(row.gap.from), to: formatDateTime(row.gap.to) })}</td></tr>
           : <tr key={row.point.t}><th scope="row" className="mono">{formatDateTime(row.point.t, rowTime)}</th><td className="mono">{formatMetricValue(row.point.value, history.unit)}</td>{band.length > 0 && <><td className="mono">{formatMetricValue(row.point.min, history.unit)}</td><td className="mono">{formatMetricValue(row.point.max, history.unit)}</td></>}<td>{row.point.outcome ? t(`metrics.outcome.${row.point.outcome}`) : row.point.value == null ? t('metrics.chart.noData') : '—'}</td></tr>)}</tbody>
-      </table>
-    </div>}
+      </table>}
+    </div>
   </figure>;
 }

@@ -29,7 +29,7 @@ const template = (patch: Partial<MetricTemplate> = {}): MetricTemplate => ({
 });
 const deviceMetrics = (patch: Partial<DeviceMetrics> = {}): DeviceMetrics => ({
   deviceId: 'd1', deviceName: 'core-sw-01', snmpConfigured: true, eligible: true,
-  links: [{ templateId: 'tpl-1', templateName: 'Switch base', builtIn: false, appliedVersion: 3, currentVersion: 3, outdated: false, overrides: null, lastPropagatedAt: null, lastErrorCode: null }],
+  links: [{ templateId: 'tpl-1', templateName: 'Switch base', builtIn: false, appliedVersion: 3, currentVersion: 3, outdated: false, overrides: null, lastPropagatedAt: null, status: 'OK', lastErrorCode: null }],
   items: [
     { id: 'i1', key: 'cpu', name: 'CPU', oid: '1.3.6.1.4.1.9.9.109.1.1.1.1.8', perInterface: false, valueType: 'GAUGE', unit: '%', scale: 1, intervalMinutes: 5, retentionDays: 7, enabled: true, lastPolledAt: '2026-12-12T10:00:00.000Z', templateId: 'tpl-1', templateName: 'Switch base', overriddenFields: [], status: 'OK',
       instances: [{ instance: '', label: null, adminUp: null, value: 0, lastOutcome: 'OK', lastObservedAt: '2026-12-12T10:00:00.000Z', lastOkAt: '2026-12-12T10:00:00.000Z', status: 'OK' }] },
@@ -89,6 +89,32 @@ describe('Templates list: role gating', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('O pedido falhou. Tente novamente.');
     expect(screen.queryByText('Ainda não há modelos')).not.toBeInTheDocument();
   });
+  it('explains a blocked Delete through its accessible description, not a tooltip', async () => {
+    mockedFetch.mockImplementation(async (url: string) => url === '/api/v1/metrics/templates' ? [summary({ linkedDevices: 1 })] : {});
+    wrap(<MetricTemplatesView canWrite canOperate devices={[]} />);
+    const del = await screen.findByRole('button', { name: 'Eliminar Switch base' });
+    expect(del).not.toHaveAttribute('title');
+    expect(del).toHaveAccessibleDescription('Desligue todos os equipamentos antes de eliminar.');
+  });
+
+  it('shows already-linked devices in the apply dialog as disabled and marked Already linked', async () => {
+    const link = { deviceId: 'd1', device: { id: 'd1', name: 'core-sw-01', type: 'SWITCH', managementIp: null, siteId: null }, appliedVersion: 3, outdated: false, overrides: null, overrideCount: 0, lastPropagatedAt: null, status: 'OK' as const, lastErrorCode: null, linkedAt: '2026-12-10T10:00:00.000Z' };
+    mockedFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/metrics/templates') return [summary({ linkedDevices: 1 })];
+      if (url === '/api/v1/metrics/templates/tpl-1') return template({ links: [link] });
+      return {};
+    });
+    wrap(<MetricTemplatesView canWrite canOperate devices={[{ id: 'd1', name: 'core-sw-01' }, { id: 'd2', name: 'edge-sw-02' }]} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Ligar Switch base a equipamentos' }));
+    const dialog = await screen.findByRole('dialog');
+    const linked = within(dialog).getByRole('checkbox', { name: /core-sw-01/ });
+    await waitFor(() => expect(linked).toBeChecked());
+    expect(linked).toBeDisabled();
+    expect(linked).toHaveAccessibleDescription('Já ligado');
+    const free = within(dialog).getByRole('checkbox', { name: /edge-sw-02/ });
+    expect(free).toBeEnabled();
+    expect(free).not.toBeChecked();
+  });
 });
 
 describe('Template editor', () => {
@@ -111,7 +137,7 @@ describe('Template editor', () => {
     expect(screen.queryByRole('button', { name: /Guardar v/ })).not.toBeInTheDocument();
   });
 
-  it('saves with expectedVersion and, on a version conflict, explains it and reloads the latest version', async () => {
+  it('on a version conflict keeps the typed draft; Keep editing conflicts again, Load latest confirms before reloading', async () => {
     let current = template();
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     mockedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -127,15 +153,38 @@ describe('Template editor', () => {
     fireEvent.change(name, { target: { value: 'Switch base 2' } });
     expect(save).toBeEnabled();
     fireEvent.click(save);
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('Outra pessoa guardou entretanto a v4');
-    const sent = calls.find((call) => call.init?.method === 'PUT');
-    expect(JSON.parse(String(sent?.init?.body))).toMatchObject({ expectedVersion: 3, name: 'Switch base 2' });
+    let banner = await screen.findByRole('alert');
+    expect(banner).toHaveAccessibleName('Alguém guardou uma versão mais recente.');
+    expect(banner).toHaveTextContent('Outra pessoa guardou entretanto a v4');
+    expect(screen.getByDisplayValue('Switch base 2')).toBeInTheDocument();
+    const puts = () => calls.filter((call) => call.init?.method === 'PUT');
+    expect(JSON.parse(String(puts()[0]?.init?.body))).toMatchObject({ expectedVersion: 3, name: 'Switch base 2' });
 
+    // Keep editing: banner closes, draft stays, the next save conflicts again.
+    fireEvent.click(within(banner).getByRole('button', { name: 'Continuar a editar' }));
+    await waitFor(() => expect(screen.queryByText(/Alguém guardou/)).not.toBeInTheDocument());
+    expect(screen.getByDisplayValue('Switch base 2')).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue('Switch base 2'), { target: { value: 'Switch base 3' } });
+    fireEvent.click(screen.getByRole('button', { name: /Guardar v3/ }));
+    banner = await screen.findByRole('alert');
+    expect(puts()).toHaveLength(2);
+    expect(JSON.parse(String(puts()[1]?.init?.body))).toMatchObject({ expectedVersion: 3, name: 'Switch base 3' });
+    expect(screen.getByDisplayValue('Switch base 3')).toBeInTheDocument();
+
+    // Load latest: asks first; cancelling keeps the draft, confirming reloads.
     current = template({ name: 'Switch base (Ana)', currentVersion: 4 });
-    fireEvent.click(within(alert).getByRole('button', { name: /Recarregar/ }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Carregar a mais recente' }));
+    let dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('As alterações não guardadas serão perdidas.');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Cancelar/ }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByDisplayValue('Switch base 3')).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Carregar a mais recente' }));
+    dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Carregar a mais recente' }));
     expect(await screen.findByDisplayValue('Switch base (Ana)')).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText(/Outra pessoa guardou/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/Alguém guardou/)).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /Guardar v4/ })).toBeDisabled();
   });
 
   it('shows the not-found error when the template no longer exists', async () => {
@@ -195,8 +244,29 @@ describe('Device Metrics tab', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it('says the templates are loading or failed, with a retry, instead of claiming every template is linked', async () => {
+    let fail = true;
+    mockedFetch.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/metrics/devices/d1') return deviceMetrics();
+      if (url === '/api/v1/metrics/templates') { if (fail) throw new ApiRequestError('boom', 500, {}); return [summary(), builtIn]; }
+      if (url.startsWith('/api/v1/metrics/devices/d1/items/')) return history;
+      return {};
+    });
+    wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
+    const open = await screen.findByRole('button', { name: 'Ligar modelo' });
+    expect(open).toHaveAccessibleDescription(/A carregar modelos|Não foi possível carregar os modelos/);
+    await waitFor(() => expect(open).toHaveAccessibleDescription('Não foi possível carregar os modelos.'));
+    expect(screen.queryByText('Todos os modelos já estão ligados')).not.toBeInTheDocument();
+    fail = false;
+    const retry = await screen.findByRole('button', { name: 'Tentar novamente' });
+    await waitFor(() => expect(retry).toBeEnabled());
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Ligar modelo' })).not.toHaveAttribute('aria-disabled'));
+    expect(screen.queryByRole('button', { name: 'Tentar novamente' })).not.toBeInTheDocument();
+  });
+
   it('labels template chips: Built-in, the newer version ready to propagate, the override count and an unlink button with a tooltip that asks first', async () => {
-    device(deviceMetrics({ links: [{ templateId: 'tpl-b', templateName: 'Cisco CPU', builtIn: true, appliedVersion: 4, currentVersion: 5, outdated: true, overrides: { items: { cpu: { intervalMinutes: 10 } }, rules: { 'cpu-high': { threshold: 80 } } }, lastPropagatedAt: null, lastErrorCode: null }] }));
+    device(deviceMetrics({ links: [{ templateId: 'tpl-b', templateName: 'Cisco CPU', builtIn: true, appliedVersion: 4, currentVersion: 5, outdated: true, overrides: { items: { cpu: { intervalMinutes: 10 } }, rules: { 'cpu-high': { threshold: 80 } } }, lastPropagatedAt: null, status: 'OK', lastErrorCode: null }] }));
     const { container } = wrap(<DeviceMetricsPanel deviceId="d1" deviceName="core-sw-01" canOperate />);
     await screen.findByText('Cisco CPU', { selector: '.metrics-template-chip strong' });
     const chip = container.querySelector('.metrics-template-chip')!;
@@ -333,5 +403,17 @@ describe('History chart', () => {
     expect(table).toHaveTextContent(/52[,.]65%/);
     expect(table).toHaveTextContent('Tempo esgotado');
     expect(rows[5]).toHaveTextContent('Sem dados de');
+  });
+
+  it('keeps the numbers region in the DOM for aria-controls and lists threshold rule names next to the table', () => {
+    const rule = deviceMetrics().rules[0];
+    wrap(<MetricHistoryChart history={{ ...chartHistory, thresholds: [rule] }} />);
+    const toggle = screen.getByRole('button', { name: 'Mostrar os números' });
+    const region = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+    expect(region).not.toBeNull();
+    expect(region).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(region).toBeVisible();
+    expect(screen.getByLabelText('Limiares das regras')).toHaveTextContent(/CPU alto.*90/);
   });
 });

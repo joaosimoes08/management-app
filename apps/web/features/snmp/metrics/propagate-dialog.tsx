@@ -59,9 +59,10 @@ export function PropagateDialog({ templateId, templateName, version, close }: { 
           </table></div>}
         </>}
       {propagate.isError && <div className="ipam-alert error metrics-conflict" role="alert"><X size={15} /><span>{metricErrorMessage(t, propagate.error)}</span>{conflict && <button type="button" className="secondary-button" disabled={isFetching} onClick={() => { propagate.reset(); setPicked(null); void refetch(); }}><RotateCcw size={13} /> {t('metrics.propagate.reloadPreview')}</button>}</div>}
+      {preview && !selected.length && <p id="metrics-propagate-pick" className="metrics-field-hint">{t('metrics.propagate.pickFirst')}</p>}
       <div className="modal-actions">
         <button type="button" className="secondary-button" onClick={close}>{t('metrics.propagate.later', undefined, { version: preview?.toVersion ?? version })}</button>
-        <button type="button" className="primary-button metrics-primary" disabled={!preview || !selected.length || propagate.isPending} title={preview && !selected.length ? t('metrics.propagate.pickFirst') : undefined} onClick={() => propagate.mutate()}><Send size={14} /> {t('metrics.propagate.submit', undefined, { count: selected.length })}</button>
+        <button type="button" className="primary-button metrics-primary" disabled={!preview || !selected.length || propagate.isPending} aria-describedby={preview && !selected.length ? 'metrics-propagate-pick' : undefined} onClick={() => propagate.mutate()}><Send size={14} /> {t('metrics.propagate.submit', undefined, { count: selected.length })}</button>
       </div>
     </div>
   </Modal>;
@@ -70,11 +71,11 @@ export function PropagateDialog({ templateId, templateName, version, close }: { 
 function DeviceRow({ t, device, checked, toggle }: { t: UiText; device: PropagationPreviewDevice; checked: boolean; toggle: () => void }) {
   const preserved = device.preservedOverrides.map((entry) => `${entry.path}: ${show(entry.deviceValue)}`).join('\n');
   return <tr>
-    <td><input type="checkbox" checked={checked} disabled={device.status !== 'CHANGES'} onChange={toggle} aria-label={t('metrics.propagate.pickNamed', undefined, { name: device.deviceName })} /></td>
+    <td><input type="checkbox" checked={checked} disabled={device.status !== 'CHANGES'} aria-describedby={device.status !== 'CHANGES' ? `metrics-precheck-${device.deviceId}` : undefined} onChange={toggle} aria-label={t('metrics.propagate.pickNamed', undefined, { name: device.deviceName })} /></td>
     <td data-label={t('metrics.col.device')}><strong>{device.deviceName}</strong></td>
     <td data-label={t('metrics.col.applied')} className="mono">v{device.fromVersion} → v{device.toVersion}</td>
     <td data-label={t('metrics.propagate.col.changes')} className="mono">{device.changes.length}{device.droppedOverrides.length > 0 && <small className="metrics-warning-text">{t('metrics.propagate.dropped', undefined, { count: device.droppedOverrides.length })}</small>}</td>
     <td data-label={t('metrics.propagate.col.preserved')} title={preserved || undefined}>{device.preservedOverrides.length ? <span className="mono">{device.preservedOverrides.length}</span> : '—'}</td>
-    <td data-label={t('metrics.propagate.col.precheck')}>{device.status === 'BLOCKED' ? <><StateBadge variant="excluded">{t('metrics.propagate.status.BLOCKED')}</StateBadge>{(device.errors ?? []).slice(0, 3).map((error, index) => <small key={index} className="metrics-error-text">{error.path}: {fieldErrorText(t, error)}</small>)}</> : device.status === 'CHANGES' ? <StateBadge variant="occupied"><Check size={11} aria-hidden="true" /> {t('metrics.propagate.status.READY')}</StateBadge> : <StateBadge variant="inherited">{t('metrics.propagate.status.UNCHANGED')}</StateBadge>}</td>
+    <td data-label={t('metrics.propagate.col.precheck')} id={`metrics-precheck-${device.deviceId}`}>{device.status === 'BLOCKED' ? <><StateBadge variant="excluded">{t('metrics.propagate.status.BLOCKED')}</StateBadge>{(device.errors ?? []).slice(0, 3).map((error, index) => <small key={index} className="metrics-error-text">{error.path}: {fieldErrorText(t, error)}</small>)}</> : device.status === 'CHANGES' ? <StateBadge variant="occupied"><Check size={11} aria-hidden="true" /> {t('metrics.propagate.status.READY')}</StateBadge> : <StateBadge variant="inherited">{t('metrics.propagate.status.UNCHANGED')}</StateBadge>}</td>
   </tr>;
 }
