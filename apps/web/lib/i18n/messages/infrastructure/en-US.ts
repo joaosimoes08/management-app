@@ -399,6 +399,8 @@ export const messages: Record<string, string> = {
   'infrastructure.locationControls.createNewRoom': 'Create new room',
   'infrastructure.locationControls.editRoom': 'Edit room',
   'infrastructure.locationControls.loading': 'Loading…',
+  'infrastructure.locationControls.selectABuildingToEdit': 'Select a building to edit it',
+  'infrastructure.locationControls.selectARoomToEdit': 'Select a room to edit it',
   'infrastructure.permissionsTab.physicalMap': 'Physical map',
   'infrastructure.racksTab.couldNotPreviewTheEquipment': 'Could not preview the equipment placement.',
   'infrastructure.racksTab.couldNotUpdateTheEquipment': 'Could not update the equipment location.',

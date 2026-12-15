@@ -399,6 +399,8 @@ export const messages: Record<string, string> = {
   'infrastructure.locationControls.createNewRoom': 'Neuen Raum erstellen',
   'infrastructure.locationControls.editRoom': 'Raum bearbeiten',
   'infrastructure.locationControls.loading': 'Wird geladen…',
+  'infrastructure.locationControls.selectABuildingToEdit': 'Wählen Sie ein Gebäude aus, um es zu bearbeiten',
+  'infrastructure.locationControls.selectARoomToEdit': 'Wählen Sie einen Raum aus, um ihn zu bearbeiten',
   'infrastructure.permissionsTab.physicalMap': 'Physische Karte',
   'infrastructure.racksTab.couldNotPreviewTheEquipment': 'Die Vorschau der Geräteplatzierung konnte nicht erstellt werden.',
   'infrastructure.racksTab.couldNotUpdateTheEquipment': 'Der Ort des Geräts konnte nicht aktualisiert werden.',

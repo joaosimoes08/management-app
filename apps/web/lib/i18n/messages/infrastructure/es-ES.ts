@@ -399,6 +399,8 @@ export const messages: Record<string, string> = {
   'infrastructure.locationControls.createNewRoom': 'Crear nueva sala',
   'infrastructure.locationControls.editRoom': 'Editar sala',
   'infrastructure.locationControls.loading': 'Cargando…',
+  'infrastructure.locationControls.selectABuildingToEdit': 'Seleccione un edificio para editarlo',
+  'infrastructure.locationControls.selectARoomToEdit': 'Seleccione una sala para editarla',
   'infrastructure.permissionsTab.physicalMap': 'Mapa físico',
   'infrastructure.racksTab.couldNotPreviewTheEquipment': 'No se ha podido previsualizar la posición del dispositivo.',
   'infrastructure.racksTab.couldNotUpdateTheEquipment': 'No se ha podido actualizar la ubicación del dispositivo.',
