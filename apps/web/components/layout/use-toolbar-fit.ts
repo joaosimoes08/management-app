@@ -1,6 +1,7 @@
 'use client';
 
 import { useLayoutEffect, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { flushSync } from 'react-dom';
 import { contextToolbarHasControls, contextToolbarOverflows } from './context-toolbar-fit';
 
 export interface ToolbarFit {
@@ -46,7 +47,10 @@ export function useToolbarFit(toolbarRef: RefObject<HTMLElement | null>): Toolba
       if (overflows) toolbar.setAttribute('data-compact', '');
       else { setCompact(false); setControlsOpen(false); }
     };
-    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(fit); };
+    // fit() writes data-compact on the bar directly, so the state that shows or hides the "Controlos" toggle must
+    // commit in the same frame: otherwise one frame paints the controls folded away with the toggle still hidden.
+    // The first check runs in the layout effect, where React already commits synchronously.
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(() => flushSync(fit)); };
     fit();
     const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(schedule);
     resize?.observe(toolbar);
