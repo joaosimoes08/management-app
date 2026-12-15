@@ -159,8 +159,9 @@ describe('AppShell one-line utility bar', () => {
     try {
       render(<AppShell section="Alterações" toolbar={<label>Estado<select aria-label="Estado"><option>Todos</option></select></label>} actions={<button className="primary-button">Nova alteração</button>}><div /></AppShell>);
       const toolbar = document.querySelector('.context-toolbar') as HTMLElement;
-      await waitFor(() => expect(toolbar).toHaveAttribute('data-compact'));
-      const toggle = within(toolbar).getByRole('button', { name: 'Controlos' });
+      // Wait for the toggle itself (what the test uses next), not only for the bar's data-compact marker.
+      const toggle = await within(toolbar).findByRole('button', { name: 'Controlos' });
+      expect(toolbar).toHaveAttribute('data-compact');
       expect(toggle).toHaveAttribute('aria-expanded', 'false');
       expect(toggle).toHaveAttribute('aria-controls', (toolbar.querySelector('.context-toolbar-controls') as HTMLElement).id);
       fireEvent.click(toggle);
@@ -172,6 +173,28 @@ describe('AppShell one-line utility bar', () => {
       fireEvent.pointerDown(document.body);
       expect(toggle).toHaveAttribute('aria-expanded', 'false');
     } finally {
+      toolbarFit.overflows = false;
+    }
+  });
+
+  it('shows the "Controlos" toggle in the same frame the bar goes compact, never a frame with the controls folded and no toggle', async () => {
+    toolbarFit.overflows = true;
+    // The page's controls reach the frame after its first layout pass, so the fit is re-checked in an animation frame.
+    // Record the toggle's state each time the bar gains data-compact, before the browser could paint.
+    const toggleHidden: boolean[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        const bar = record.target as HTMLElement;
+        if (bar.hasAttribute('data-compact')) toggleHidden.push((bar.querySelector('.context-toolbar-controls-toggle') as HTMLElement).hidden);
+      }
+    });
+    try {
+      observer.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['data-compact'] });
+      render(<AppShell section="Alterações" actions={<button className="primary-button">Nova alteração</button>}><div /></AppShell>);
+      await waitFor(() => expect(toggleHidden.length).toBeGreaterThan(0));
+      expect(toggleHidden).not.toContain(true);
+    } finally {
+      observer.disconnect();
       toolbarFit.overflows = false;
     }
   });

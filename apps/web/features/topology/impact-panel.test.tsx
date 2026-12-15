@@ -80,6 +80,8 @@ describe('ImpactPanel', () => {
     const seen: unknown[] = [];
     const { rerender } = render(<ImpactPanel target={{ kind: 'DEVICE', id: 'core' }} onResult={(value) => seen.push(value)} />);
     await screen.findByRole('heading', { name: 'Vão abaixo · 1' });
+    // onResult fires from a passive effect that can run after the heading is committed: count only once it has delivered the result.
+    await vi.waitFor(() => expect(seen.at(-1)).toEqual(expect.objectContaining({ origin: expect.objectContaining({ id: 'core' }) })));
     const calls = seen.length;
     rerender(<ImpactPanel target={{ kind: 'DEVICE', id: 'core' }} onResult={(value) => seen.push(value)} />);
     rerender(<ImpactPanel target={{ kind: 'DEVICE', id: 'core' }} onResult={(value) => seen.push(value)} />);
