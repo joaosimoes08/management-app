@@ -13,6 +13,7 @@ import { Prisma, PrismaClient } from '@simoes/database';
 export type TaskRunOutcome<T> = { ran: true; result: T } | { ran: false; reason: 'LEASE_HELD' | 'TOO_SOON' | 'IN_PROCESS' | 'FAILED' };
 
 const processOwner = `${hostname()}:${process.pid}`;
+const INT32_MAX = 2_147_483_647;
 
 export async function tryAcquireTaskLease(prisma: PrismaClient, name: string, options: { ttlMs: number; minIntervalMs?: number; owner?: string; now?: Date }) {
   const now = options.now ?? new Date();
@@ -31,14 +32,17 @@ export async function tryAcquireTaskLease(prisma: PrismaClient, name: string, op
   return rows.length ? owner : null;
 }
 
-export async function releaseTaskLease(prisma: PrismaClient, name: string, owner: string, outcome: { status: 'COMPLETED' | 'FAILED'; startedAt: Date; error?: string | null; summary?: unknown; now?: Date }) {
+export async function releaseTaskLease(prisma: PrismaClient, name: string, owner: string, outcome: { status: 'COMPLETED' | 'FAILED'; startedAt: Date; durationMs?: number; error?: string | null; summary?: unknown; now?: Date }) {
   const now = outcome.now ?? new Date();
+  // lastDurationMs is a 32-bit Int. A caller's logical `now` (a scheduled tick, a test date) is not the wall clock, so
+  // `now - startedAt` can span days; prefer the measured duration and clamp so a stale startedAt never fails the release.
+  const durationMs = Math.min(INT32_MAX, Math.max(0, Math.round(outcome.durationMs ?? now.getTime() - outcome.startedAt.getTime())));
   await prisma.backgroundTaskRun.updateMany({
     where: { name, leaseOwner: owner },
     data: {
       leaseOwner: null, leaseUntil: null, lastFinishedAt: now, lastStatus: outcome.status,
       lastError: outcome.error ? outcome.error.slice(0, 500) : null,
-      lastDurationMs: Math.max(0, now.getTime() - outcome.startedAt.getTime()),
+      lastDurationMs: durationMs,
       lastSummary: outcome.summary === undefined ? Prisma.DbNull : (outcome.summary as Prisma.InputJsonValue),
     },
   });
@@ -52,12 +56,15 @@ export async function runWithTaskLease<T>(prisma: PrismaClient, name: string, op
     const row = await prisma.backgroundTaskRun.findUnique({ where: { name }, select: { leaseUntil: true } });
     return { ran: false, reason: row?.leaseUntil && row.leaseUntil > startedAt ? 'LEASE_HELD' : 'TOO_SOON' };
   }
+  // Wall-clock duration of the task itself, independent of the logical `now` the caller passed.
+  const clockStart = performance.now();
+  const elapsed = () => performance.now() - clockStart;
   try {
     const result = await task();
-    await releaseTaskLease(prisma, name, owner, { status: 'COMPLETED', startedAt, summary: summarize?.(result) });
+    await releaseTaskLease(prisma, name, owner, { status: 'COMPLETED', startedAt, durationMs: elapsed(), summary: summarize?.(result) });
     return { ran: true, result };
   } catch (error) {
-    await releaseTaskLease(prisma, name, owner, { status: 'FAILED', startedAt, error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
+    await releaseTaskLease(prisma, name, owner, { status: 'FAILED', startedAt, durationMs: elapsed(), error: error instanceof Error ? error.message : String(error) }).catch(() => undefined);
     throw error;
   }
 }
