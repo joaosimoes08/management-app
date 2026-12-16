@@ -13,7 +13,9 @@ const prisma = new PrismaClient();
 const siteId = 'c9000000-0000-4000-8000-000000000001';
 const deviceId = 'c9000000-0000-4000-8000-000000000002';
 const quietId = 'c9000000-0000-4000-8000-000000000003';
-const operations = new OperationsService(prisma, {} as never, {} as never, {} as never);
+// Auto-resolve writes its audit entries through recordMany (one insert per reconciler pass); the audit trail itself is not under test here.
+const audit = { record: async () => undefined, recordMany: async (entries: unknown[]) => ({ count: entries.length }) };
+const operations = new OperationsService(prisma, {} as never, {} as never, audit as never);
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
 
 async function cleanup() {
