@@ -1,5 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getConfiguredLocale, getPublicOrganizationName, getPublicRuntimeConfig, hasSavedOrganizationLocale, resolveOrganizationLocale } from './runtime-config';
+
+// CI exports NEXT_PUBLIC_* for the whole job; these tests assert the built-in defaults,
+// so they clear every value they read instead of inheriting the shell's environment.
+const PUBLIC_ENV = ['NEXT_PUBLIC_API_URL', 'NEXT_PUBLIC_KEYCLOAK_URL', 'NEXT_PUBLIC_KEYCLOAK_REALM', 'NEXT_PUBLIC_KEYCLOAK_CLIENT_ID', 'NEXT_PUBLIC_BOOKSTACK_URL', 'NEXT_PUBLIC_ORGANIZATION_NAME', 'NEXT_PUBLIC_APP_LOCALE'];
+beforeEach(() => { for (const name of PUBLIC_ENV) vi.stubEnv(name, undefined); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('public runtime branding configuration', () => {
   afterEach(() => { delete window.__CIVERNODE_CONFIG__; vi.unstubAllEnvs(); });
