@@ -15,7 +15,9 @@ const subnetFull = 'c1500000-0000-4000-8000-000000000002';
 const subnetHalf = 'c1500000-0000-4000-8000-000000000003';
 const subnetP2p = 'c1500000-0000-4000-8000-000000000004';
 const rackId = 'c1500000-0000-4000-8000-000000000005';
-const operations = new OperationsService(prisma, {} as never, {} as never, {} as never);
+// Auto-resolve writes its audit entries through recordMany (one insert per reconciler pass); the audit trail itself is not under test here.
+const audit = { record: async () => undefined, recordMany: async (entries: unknown[]) => ({ count: entries.length }) };
+const operations = new OperationsService(prisma, {} as never, {} as never, audit as never);
 
 async function cleanup() {
   await prisma.operationalAlert.deleteMany({ where: { siteId } });

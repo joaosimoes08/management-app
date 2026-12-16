@@ -24,6 +24,9 @@ import { CriticalAssetsService } from '../src/critical-assets/critical-assets.se
 import { EmailSender } from '../src/notifications/delivery/email-sender';
 import { NotificationDeliveryService } from '../src/notifications/delivery/notification-delivery.service';
 import { OperationsService } from '../src/operations/operations.service';
+import { NetAppService } from '../src/netapp/netapp.service';
+import { OntapClient } from '../src/netapp/ontap-client';
+import type { OntapFetcher } from '../src/netapp/ontap-endpoint-guard';
 import { ScheduledReportsService } from '../src/reports/scheduled-reports.service';
 
 const databaseUrl = process.env.DATABASE_URL ?? '';
@@ -2135,21 +2138,25 @@ test('Step 16 NetApp trend: each refresh appends history, trend per aggregate/vo
     { integrationId: integration.id, kind: 'AGGREGATE', objectKey: 'aggr-uuid-1', name: 'aggr1', sizeBytes: 1000n, usedBytes: 350n, observedAt: new Date(Date.now() - 1 * DAY) },
   ] });
   let used = 400;
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: URL | string) => {
+  // The ONTAP client no longer uses global fetch (it connects through the SSRF-guarded https fetcher), so swap the
+  // service's client seam for one whose fetcher answers from this fake cluster.
+  const fakeOntap: OntapFetcher = async (input) => {
     const url = String(input);
     const body = url.includes('/api/cluster?') ? { name: 'qa-cluster', uuid: 'c-1' }
       : url.includes('/cluster/nodes') ? { records: [{ name: 'node1', health: true }] }
       : url.includes('/storage/aggregates') ? { records: [{ name: 'aggr1', uuid: 'aggr-uuid-1', state: 'online', space: { block_storage: { size: 1000, used } } }] }
       : { records: [{ name: 'vol1', uuid: 'vol-uuid-1', state: 'online', svm: { name: 'svm1' }, space: { size: 200, used: 20 } }] };
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as typeof fetch;
+    return { status: 200, ok: true, json: async () => body };
+  };
+  const netapp = app.get(NetAppService) as unknown as { ontapClient: (endpointUrl: string, username: string, password: string) => OntapClient };
+  const originalClient = netapp.ontapClient;
+  netapp.ontapClient = (endpointUrl, username, password) => new OntapClient(endpointUrl, username, password, 8_000, fakeOntap);
   try {
     const first = await request('POST', `/api/v1/netapp/sites/${ids.siteA}/refresh`, 'qa-admin');
     assert.equal(first.statusCode, 201, first.body);
     used = 450;
     assert.equal((await request('POST', `/api/v1/netapp/sites/${ids.siteA}/refresh`, 'qa-admin')).statusCode, 201);
-  } finally { globalThis.fetch = originalFetch; }
+  } finally { netapp.ontapClient = originalClient; }
 
   // Current-snapshot behaviour is unchanged: GET still returns the latest snapshot.
   const current = json(await request('GET', `/api/v1/netapp/sites/${ids.siteA}`, 'qa-readonly'));

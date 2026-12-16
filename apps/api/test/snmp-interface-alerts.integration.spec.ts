@@ -10,7 +10,9 @@ const databaseUrl = process.env.DATABASE_URL ?? '';
 if (!/[_-]test(?:\?|$)/i.test(databaseUrl)) throw new Error('Integration tests require an isolated DATABASE_URL whose database name ends in _test.');
 
 const prisma = new PrismaClient();
-const operations = new OperationsService(prisma, {} as never, {} as never, {} as never);
+// Auto-resolve writes its audit entries through recordMany (one insert per reconciler pass); the audit trail itself is not under test here.
+const audit = { record: async () => undefined, recordMany: async (entries: unknown[]) => ({ count: entries.length }) };
+const operations = new OperationsService(prisma, {} as never, {} as never, audit as never);
 const siteId = 'c0700000-0000-4000-8000-000000000001';
 const ids = { core: 'c0700000-0000-4000-8000-000000000011', edge: 'c0700000-0000-4000-8000-000000000012', stale: 'c0700000-0000-4000-8000-000000000013', off: 'c0700000-0000-4000-8000-000000000014' };
 const octetsFor = (mbps: number, seconds: number) => String(Math.round(mbps * 1_000_000 * seconds / 8));

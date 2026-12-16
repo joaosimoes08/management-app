@@ -1,6 +1,11 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setApiTokenProvider, setApiUnauthorizedHandler } from '@/lib/api/client';
 import { fetchCurrentUser, parseApiUser } from './api';
+
+// CI exports NEXT_PUBLIC_API_URL for the whole job; these tests assert the built-in localhost fallback,
+// so they clear it instead of inheriting whatever the shell running vitest has set.
+beforeEach(() => { vi.stubEnv('NEXT_PUBLIC_API_URL', undefined); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 const user = { id: 'u1', externalId: 'kc-1', username: 'joao', roles: ['ADMIN'] };
 

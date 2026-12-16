@@ -1,7 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getPublicRuntimeConfig } from '@/lib/runtime-config';
 import { apiBlob, apiEventStream, apiFetch, setApiTokenProvider, setApiUnauthorizedHandler } from './client';
 import { ApiRequestError } from './errors';
+
+// CI exports NEXT_PUBLIC_API_URL for the whole job; these tests assert the built-in localhost fallback,
+// so they clear it instead of inheriting whatever the shell running vitest has set.
+beforeEach(() => { vi.stubEnv('NEXT_PUBLIC_API_URL', undefined); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('API client runtime configuration', () => {
   afterEach(() => {
