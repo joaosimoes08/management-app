@@ -1,13 +1,25 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { RACK_IMAGE, RACK_UNIT_PITCH, RACK_UNITS, rackUnitAt, rackUnitBox, rackUnitFromDrop, rackUnitImageY } from './utils';
+import { FIXED_RACK_IMAGE, RACK_IMAGE, RACK_UNIT_PITCH, RACK_UNITS, rackUnitAt, rackUnitBox, rackUnitFromDrop, rackUnitImageY } from './utils';
 
-// Centres of the rail labels measured on public/assets/rack-empty-42u.webp (lossless, pixel-identical to the former PNG) (image pixels).
-const LABEL_CENTER = { 42: 27.5, 41: 45.5, 21: 413.5, 20: 432, 19: 450.5, 18: 469, 2: 763, 1: 781 } as const;
+// Centres of the rail labels measured on public/assets/rack-empty-42u.webp (1216x3352), divided by 4 to the 304x838 space of RACK_IMAGE.
+const LABEL_CENTER = { 42: 27.25, 41: 45.62, 21: 413.12, 20: 431.5, 19: 449.88, 18: 468.25, 2: 762.25, 1: 780.62 } as const;
 
 describe('rack U to y mapping', () => {
   it('uses the measured 42U geometry of the rack image', () => {
     expect(RACK_IMAGE.height).toBe(838);
     expect(RACK_UNIT_PITCH).toBeCloseTo(18.374, 2);
+  });
+
+  it('ships an asset with exactly the 304x838 shape, at a whole-number scale', () => {
+    const file = readFileSync(join(__dirname, '../../public', FIXED_RACK_IMAGE.split('?')[0]));
+    expect(file.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(file.toString('ascii', 12, 16)).toBe('VP8X');
+    const width = file.readUIntLE(24, 3) + 1;
+    const height = file.readUIntLE(27, 3) + 1;
+    expect({ width, height }).toEqual({ width: 1216, height: 3352 });
+    expect(width / RACK_IMAGE.width).toBe(height / RACK_IMAGE.height);
   });
 
   it('puts U42 at the top edge and U1 at the bottom edge', () => {

@@ -174,7 +174,7 @@ Remoções com dependências são recusadas para preservar a hierarquia física 
 - `POST /api/v1/assets` — upload administrativo de SVG, PNG ou WebP.
 - `GET /api/v1/assets/:id/file` — preview/ficheiro do asset.
 - Equipamentos aceitam `frontAssetId`; o ícone do equipamento é determinado automaticamente pelo respetivo tipo.
-- O bastidor usa sempre o asset interno `rack-empty-42u.png`. Nos equipamentos, a precedência visual continua a ser override do equipamento, asset do modelo e fallback interno.
+- O bastidor usa sempre o asset interno `rack-empty-42u.webp`. Nos equipamentos, a precedência visual continua a ser override do equipamento, asset do modelo e fallback interno.
 - `DiscoveryJob` devolve `scannedCount`, `icmpReachableCount`, `tcpReachableCount`, `reachableCount`, `unreachableCount` e `resultCount`.
 - `DiscoveryResult` só é criado quando ICMP responde ou pelo menos uma porta TCP abre; reverse DNS é best effort nesses resultados.
 

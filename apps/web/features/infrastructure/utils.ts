@@ -4,12 +4,15 @@ import { STORAGE_KEYS, getLocalItem, getSessionItem } from '@/lib/storage-keys';
 import { isRecord, isString, parseJson } from '@/lib/data-guards';
 import { portugueseText, type InfrastructureText } from './infrastructure-text';
 
-export const FIXED_RACK_IMAGE = '/assets/rack-empty-42u.webp?v=3';
+export const FIXED_RACK_IMAGE = '/assets/rack-empty-42u.webp?v=4';
 export const RACK_UNITS = 42;
 /**
- * Geometry of FIXED_RACK_IMAGE in its own pixels, measured from the rail labels:
- * 42 labels at an 18.374 px pitch (largest deviation 0.52 px); the top edge of U42 is at y=18.34
+ * Geometry of FIXED_RACK_IMAGE in a 304x838 coordinate space, measured from the rail labels:
+ * 42 labels at an 18.374 px pitch (largest deviation 0.28 px); the top edge of U42 is at y=18.34
  * and the bottom edge of U1 at y=790.05. Unit boundaries are evenly spaced between those two edges.
+ * The asset itself is 1216x3352 (exactly 4x, for sharp rendering on high-density screens). Everything
+ * that draws it sizes it by CSS width and aspect-ratio 304/838, and overlays use fractions of this box,
+ * so these numbers stay in the 304x838 space and are also the rack's default CSS size.
  */
 export const RACK_IMAGE = { width: 304, height: 838, unitTop: 18.34, unitBottom: 790.05, railLeft: 49, railRight: 255 } as const;
 export const RACK_UNIT_PITCH = (RACK_IMAGE.unitBottom - RACK_IMAGE.unitTop) / RACK_UNITS;

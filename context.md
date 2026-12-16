@@ -620,7 +620,7 @@ Não avançar ainda para agentes, NetApp ou gráficos avançados antes de estabi
 
 ### Atualização — bastidor visual por U e IPAM orientado a VLANs
 
-- `/infraestrutura` usa `apps/web/public/assets/rack-empty-42u.png` como fallback de rack vazio.
+- `/infraestrutura` usa `apps/web/public/assets/rack-empty-42u.webp` como fallback de rack vazio.
 - Overlays respeitam `rackUnitStart` e `rackUnitSize`, com precedência equipamento → modelo → fallback.
 - A infraestrutura disponibiliza edição de racks, equipamentos, modelos e associação de assets.
 - `/ipam` mostra diretamente as VLANs do Site através de `GET /api/v1/sites/:siteId/network-map`.
@@ -688,7 +688,7 @@ Limitações: a UI ainda precisa de completar drawers de edição de IPs, config
 
 - O mapeamento de portas permite mover hotspots por drag com Pointer Events e redimensioná-los através de um handle no canto inferior direito.
 - O botão `Mapear portas` está integrado num catálogo com ações em linha e largura responsiva.
-- O detalhe do rack usa o asset vazio interno `apps/web/public/assets/rack-empty-42u.png` como fundo de palco completo.
+- O detalhe do rack usa o asset vazio interno `apps/web/public/assets/rack-empty-42u.webp` como fundo de palco completo.
 - A visualização dos equipamentos no rack segue a precedência equipamento → modelo → fallback, permitindo ver a face/porta do ativo quando existe imagem associada.
 
 ### Estado atual — detalhe operacional no rack
